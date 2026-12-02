@@ -138,13 +138,14 @@ test('ATH discarded spike does not pollute observed history',async()=>{
  assert.equal(f.item.q,undefined);
 });
 
-test('sticky selection keeps tracked pool even if another pool temporarily has more liquidity',()=>{
- const main=pair({pool:'pool-main',liq:6000,mc:100000});
+test('pool selection always follows highest valid USD liquidity, ignoring saved pool ID',()=>{
+ const old=pair({pool:'pool-main',liq:6000,mc:100000});
  const competing=pair({pool:'pool-competing',liq:120000,mc:230000});
- const t={...token(),p:poolKey(main)};
- assert.equal(selectBestPair([competing,main],t),main);
- assert.equal(selectBestPair([competing],t),competing);
- assert.equal(selectBestPair([competing,main],{...token()}),competing);
+ const t={...token(),p:poolKey(old),r:[poolKey(old),6000,.001,1795824000,0]};
+ assert.equal(selectBestPair([competing,old],t),competing);
+ assert.equal(selectBestPair([old,competing],t),competing);
+ assert.equal(selectBestPair([old],t),old);
+ assert.equal(selectBestPair([competing,old],{...token()}),competing);
 });
 
 test('captures last check status and pool switch without storing large pair records',()=>{
