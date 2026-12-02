@@ -557,25 +557,17 @@ export async function updateObservedHighs(client, store, entries, { now, persist
       token.a = previous;
       changed = true;
     }
-    // A single DEX sample can show a false market-cap high, particularly
-    // after the selected pool changes. Confirm gains >=20% and >=$10K, and
-    // ALL new highs observed on a pool switch, before recording or posting.
-    // This also covers the 42.81% STOW false-high scenario (which bypassed
-    // the old >150% spike check).
-    const pending = Array.isArray(token.q) ? token.q : null;
-    const switchedPool = token.d?.[2] === 1;
-    const needsConfirmation = Boolean(pending) || switchedPool ||
-      (marketCap >= previous * 1.20 && marketCap - previous >= 10_000);
-    if (needsConfirmation && marketCap > previous) {
+    // Exceptionally large one-minute jumps can reflect bad data from a DEX
+    // pool. Require another consecutive reading before recording/announcing
+    // an increase of >150% and at least $10k.
+    const isSpike = marketCap > previous * 2.5 && marketCap - previous > 10_000;
+    if (isSpike) {
       const ts = Math.floor(clock.getTime() / 1000);
       const key = poolKey(pair);
+      const pending = Array.isArray(token.q) ? token.q : null;
       const elapsed = ts - (Number(pending?.[0]) || 0);
-      const firstCap = Number(pending?.[2]);
-      const maintainedHigh = !Number.isFinite(firstCap) || firstCap <= 0 ||
-        marketCap >= firstCap * 0.90;
-      if (switchedPool || !key || !pending || pending[1] !== key ||
-          elapsed < 30 || elapsed > 300 || !maintainedHigh) {
-        token.q = [ts, key, marketCap];
+      if (!pending || pending[1] !== key || elapsed < 30 || elapsed > 300) {
+        token.q = [ts, key];
         changed = true;
         continue;
       }

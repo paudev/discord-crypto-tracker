@@ -56,47 +56,43 @@ test('a saved rug pool remains preferred on the single-token DEX endpoint',async
  assert.equal(value.pairAddress,'established');
 });
 
-test('STOW-like +42.81% ATH does not post or pollute stored high on a single reading',async()=>{
- const fx=f(), suspicious=market({mc:242870,price:.000243});
- const first=await updateObservedHighs(fx.client,fx.store,entry(fx,suspicious),clock(37));
- assert.equal(first.alerts,0);
- assert.equal(fx.token.h,170070);
- assert.equal(fx.token.a,170070);
- assert.ok(Array.isArray(fx.token.q));
- assert.equal(fx.messages.length,0);
- // The false peak disappears on the next refresh.
- const second=await updateObservedHighs(fx.client,fx.store,
-   entry(fx,market({mc:169000,price:.000169})),clock(38));
- assert.equal(second.alerts,0);
- assert.equal(fx.token.h,170070);
+test('previous ATH rule allows a 42.81% rise immediately if above 5% and out of cooldown',async()=>{
+ const fx=f(), sampled=market({mc:242870,price:.000243});
+ const first=await updateObservedHighs(fx.client,fx.store,entry(fx,sampled),clock(37));
+ assert.equal(first.alerts,1);
+ assert.equal(fx.token.h,242870);
+ assert.equal(fx.token.a,242870);
  assert.equal(fx.token.q,undefined);
-});
-
-test('two steady valid readings can still confirm a legitimate 42.81% ATH',async()=>{
- const fx=f(), sample=market({mc:242870,price:.000243});
- await updateObservedHighs(fx.client,fx.store,entry(fx,sample),clock(37));
- const confirmed=await updateObservedHighs(fx.client,fx.store,
-   entry(fx,market({mc:241000,price:.000241})),clock(38));
- assert.equal(confirmed.alerts,1);
- assert.equal(fx.token.h,241000);
+ assert.equal(fx.messages.length,1);
  assert.equal(fx.messages[0].path,'/channels/'+ATH+'/messages');
 });
-test('a pool switch never immediately announces a new ATH, even below the 20% confirmation threshold',async()=>{
- const fx=f();
- fx.token.d=[1796216400,0,1];
- await updateObservedHighs(fx.client,fx.store,entry(fx,market({mc:185000,pool:'new-pool'})),clock(37));
- assert.equal(fx.messages.length,0);
- assert.equal(fx.token.h,170070);
- fx.token.d=[1796216460,0,0];
- await updateObservedHighs(fx.client,fx.store,entry(fx,market({mc:183000,pool:'new-pool'})),clock(38));
+test('same or lower market cap does not re-alert after a normal 42.81% increase',async()=>{
+ const fx=f(),sampled=market({mc:242870,price:.000243});
+ await updateObservedHighs(fx.client,fx.store,entry(fx,sampled),clock(37));
+ const next=await updateObservedHighs(fx.client,fx.store,
+   entry(fx,market({mc:241000,price:.000241})),clock(38));
+ assert.equal(next.alerts,0);
+ assert.equal(fx.token.h,242870);
  assert.equal(fx.messages.length,1);
 });
-test('a unconfirmed ATH loses confirmation when market cap drops over 10% from the candidate',async()=>{
+test('previous rule does not demand extra confirmation for 5%-20% increases after a pool switch',async()=>{
  const fx=f();
- await updateObservedHighs(fx.client,fx.store,entry(fx,market({mc:242870})),clock(37));
+ fx.token.d=[1796216400,0,1];
+ const posted=await updateObservedHighs(fx.client,fx.store,
+   entry(fx,market({mc:185000,pool:'new-pool'})),clock(37));
+ assert.equal(posted.alerts,1);
+ assert.equal(fx.token.h,185000);
+});
+test('extreme spike >150% and >$10k still waits for a second valid sample',async()=>{
+ const fx=f();
+ await updateObservedHighs(fx.client,fx.store,entry(fx,market({mc:460000})),clock(37));
+ assert.equal(fx.messages.length,0);
+ assert.equal(fx.token.h,170070);
+ assert.ok(fx.token.q);
  const next=await updateObservedHighs(fx.client,fx.store,
-   entry(fx,market({mc:202000})),clock(38));
+   entry(fx,market({mc:160000})),clock(38));
  assert.equal(next.alerts,0);
+ assert.equal(fx.token.q,undefined);
  assert.equal(fx.messages.length,0);
  assert.equal(fx.token.h,170070);
 });
