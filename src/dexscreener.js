@@ -18,9 +18,8 @@ function matchAddress(a, b, chain) {
   return chain === 'solana' ? a === b : String(a).toLowerCase() === String(b).toLowerCase();
 }
 
-// A compact identifier lets the tracker keep the same pool between refreshes,
-// even when another liquidity pool briefly becomes larger. Switching pools can
-// otherwise create spurious market-cap ATHs and hide real liquidity declines.
+// Compact pool identity used for rug baseline tracking and ATH confirmation.
+// Pool selection itself always follows the current highest-liquidity market.
 export function poolKey(pair) {
   const address = String(pair?.pairAddress || '');
   return address.length > 20 ? address.slice(0, 8) + address.slice(-8) : address;
@@ -30,14 +29,15 @@ export function selectBestPair(pairs, token) {
   const valid = pairs.filter(p => p && p.chainId === token.chain &&
     matchAddress(p.baseToken?.address, token.address, token.chain) &&
     Number.isFinite(Number(p.priceUsd)) && Number(p.priceUsd) > 0);
-  // Keep an established pool while DEX still returns valid prices for it.
-  const preferred = token.p || token.r?.[0];
-  if (preferred) {
-    const matched = valid.find(p => poolKey(p) === preferred);
-    if (matched) return matched;
-  }
-  return valid.sort((a, b) =>
-    Number(b.liquidity?.usd || 0) - Number(a.liquidity?.usd || 0))[0] ?? null;
+  // Ignore the historically saved pool. All tracker features must follow
+  // the most liquid currently valid base-token pool from this one DEX response.
+  // Missing/invalid liquidity ranks below any valid reported USD liquidity.
+  const usdLiquidity = p => {
+    if (p.liquidity?.usd == null) return -1;
+    const value = Number(p.liquidity.usd);
+    return Number.isFinite(value) && value >= 0 ? value : -1;
+  };
+  return valid.sort((a, b) => usdLiquidity(b) - usdLiquidity(a))[0] ?? null;
 }
 
 
@@ -72,18 +72,14 @@ async function fetchTokenPools(token, fetcher) {
 }
 
 export function selectAthPair(pairs, token) {
-  // ATH must represent the current primary market, NOT a previously pinned
-  // liquidity pool that may have become thin or inactive. Use the very same
-  // DEX response already fetched for the dashboard; no extra network call.
-  const primary = selectBestPair(pairs, { chain: token.chain, address: token.address });
-  return withAthPoolConsensus(primary, pairs, token);
+  return withAthPoolConsensus(selectBestPair(pairs, token), pairs, token);
 }
 
 export async function fetchTokenPair(token, fetcher = globalThis.fetch) {
   const { chain, address, pairs } = await fetchTokenPools(token, fetcher);
-  // Keep legacy pinned selection for dashboard, rug history and selloff checks.
-  return withAthPoolConsensus(
-    selectBestPair(pairs, { chain, address, p: token.p, r: token.r }), pairs, { chain, address });
+  // A single-token fetch uses the same most-liquid-pool choice as batched
+  // refreshes, regardless of any historically saved token.p or token.r.
+  return selectAthPair(pairs, { chain, address });
 }
 
 export async function fetchAllPairs(tokens, fetcher = globalThis.fetch) {
@@ -102,13 +98,8 @@ export async function fetchAllPairs(tokens, fetcher = globalThis.fetch) {
       if (items.length === 1) {
         const { token, index } = items[0];
         const { chain: tokenChain, address, pairs } = await fetchTokenPools(token, fetcher);
-        results[index] = {
-          token,
-          pair: withAthPoolConsensus(selectBestPair(pairs,
-            { chain: tokenChain, address, p: token.p, r: token.r }),
-            pairs, { chain: tokenChain, address }),
-          athPair: selectAthPair(pairs, { chain: tokenChain, address }),
-        };
+        const primary = selectAthPair(pairs, { chain: tokenChain, address });
+        results[index] = { token, pair: primary, athPair: primary };
         return;
       }
       const addresses = items.map(({ token }) => normalizeToken(token.chain, token.address).address);
@@ -119,11 +110,10 @@ export async function fetchAllPairs(tokens, fetcher = globalThis.fetch) {
       if (!response.ok) throw new Error('DEX Screener returned HTTP ' + response.status);
       const pairs = await response.json();
       if (!Array.isArray(pairs)) throw new Error('DEX Screener returned invalid token data');
-      for (const { token, index } of items) results[index] = {
-        token,
-        pair: withAthPoolConsensus(selectBestPair(pairs, token), pairs, token),
-        athPair: selectAthPair(pairs, token),
-      };
+      for (const { token, index } of items) {
+        const primary = selectAthPair(pairs, token);
+        results[index] = { token, pair: primary, athPair: primary };
+      }
     } catch (error) {
       for (const { token, index } of items) results[index] = { token, pair: null, error: error.message };
     }
