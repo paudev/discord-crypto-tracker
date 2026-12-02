@@ -171,3 +171,44 @@ test('an admin ATH rebaseline takes priority over stale refreshed high values',a
  assert.equal(fx.store.config.tokens[0].q,undefined);
  assert.equal(fx.store.config.tokens[0].z,1796216800000);
 });
+
+
+test('STOW high is blocked when another liquid DEX Screener pool reports a materially lower price',async()=>{
+ const fx=f();
+ const high=market({pool:'pinned-pool',mc:257970,price:.000258,liq:20000});
+ const other=market({pool:'other-liquid-pool',mc:170000,price:.00017,liq:9000});
+ let fetchCalls=0;
+ const fetcher=async()=>{
+   fetchCalls++;
+   return {ok:true,json:async()=>[high,other]};
+ };
+ for(const minute of [37,38,39,40]){
+   const selected=await fetchTokenPair({...fx.token,p:'pinned-pool'},fetcher);
+   assert.equal(selected.pairAddress,'pinned-pool');
+   assert.deepEqual(selected._athPoolConsensus,{peers:1,discordant:true});
+   const result=await updateObservedHighs(fx.client,fx.store,entry(fx,selected),clock(minute));
+   assert.equal(result.alerts,0);
+ }
+ assert.equal(fetchCalls,4); // one existing DEX request per update, no extra validation fetch
+ assert.equal(fx.token.h,170070);
+ assert.equal(fx.token.q,undefined);
+ assert.equal(fx.messages.length,0);
+});
+
+test('a low-liquidity outlier pool is not sufficient to block a valid ATH',async()=>{
+ const tracked={chain:'solana',address:ADDRESS,p:'main-pool'};
+ const primary=market({pool:'main-pool',mc:200000,price:.00020,liq:20000});
+ const dust=market({pool:'dust-pool',mc:650000,price:.00065,liq:25});
+ const selected=await fetchTokenPair(tracked,
+   async()=>({ok:true,json:async()=>[primary,dust]}));
+ assert.deepEqual(selected._athPoolConsensus,{peers:0,discordant:false});
+});
+
+test('a similarly priced liquid second pool agrees with the selected ATH price',async()=>{
+ const tracked={chain:'solana',address:ADDRESS,p:'main-pool'};
+ const primary=market({pool:'main-pool',mc:200000,price:.00020,liq:20000});
+ const corroborating=market({pool:'other-pool',mc:190000,price:.00019,liq:12000});
+ const selected=await fetchTokenPair(tracked,
+   async()=>({ok:true,json:async()=>[primary,corroborating]}));
+ assert.deepEqual(selected._athPoolConsensus,{peers:1,discordant:false});
+});
