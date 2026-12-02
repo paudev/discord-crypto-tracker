@@ -701,3 +701,38 @@ test('ATH rebaseline requires a valid live or manually checked market cap',async
  assert.match(result,/market-cap/);
  assert.equal((await loadStore(client,GUILD)).config.tokens[0].h,242870);
 });
+
+
+test('per-token ATH mute persists, leaves rug/selloff channels intact, and unmute restores alerts',async()=>{
+ const client=createFakeDiscord();
+ await selectStorageChannel(client,{guildId:GUILD,targetId:PRIVATE,fallbackDashboardChannelId:GENERAL});
+ const store=await loadStore(client,GUILD);
+ const RUG='623456789012345678',SELL='723456789012345678';
+ store.config.rugChannelId=RUG;
+ store.config.selloffChannelId=SELL;
+ store.config.tokens=[{chain:'solana',address:SOL,symbol:'STOW',h:185000,a:185000}];
+ await saveStore(client,store);
+ const mute=await executeTrackerCommand({
+   interaction:interaction('ath-mute',[opt('token',SOL)]),client,applicationId:APP,
+ });
+ assert.match(mute,/ATH notifications muted/);
+ let state=(await loadStore(client,GUILD)).config;
+ assert.equal(state.tokens[0].am,true);
+ assert.equal(state.rugChannelId,RUG);
+ assert.equal(state.selloffChannelId,SELL);
+ const status=await executeTrackerCommand({interaction:interaction('ath-status'),client,applicationId:APP});
+ assert.match(status,/ATH muted/);
+ const unmute=await executeTrackerCommand({
+   interaction:interaction('ath-unmute',[opt('token',SOL)]),client,applicationId:APP,
+ });
+ assert.match(unmute,/ATH notifications resumed/);
+ state=(await loadStore(client,GUILD)).config;
+ assert.equal(state.tokens[0].am,undefined);
+ assert.equal(state.tokens[0].h,185000);
+ assert.equal(state.rugChannelId,RUG);
+ assert.equal(state.selloffChannelId,SELL);
+ const unknown=await executeTrackerCommand({
+   interaction:interaction('ath-mute',[opt('token','NOT-TRACKED')]),client,applicationId:APP,
+ });
+ assert.match(unknown,/No matching tracked token/);
+});
