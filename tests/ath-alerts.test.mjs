@@ -73,21 +73,22 @@ test('5 percent minimum and 30-minute cooldown are preserved after confirmation'
   for(const m of [1,2,3])await updateObservedHighs(f.client,f.store,sample(f.store,106),at(m));
   assert.equal(f.posted.length,1);
   assert.equal(f.store.config.tokens[0].a,106);
-  await updateObservedHighs(f.client,f.store,sample(f.store,112),at(4));
+  for(const m of [4,5,6])await updateObservedHighs(f.client,f.store,sample(f.store,112),at(m));
+  assert.equal(f.posted.length,1); // no repeat inside cooldown
+  assert.equal(f.store.config.tokens[0].h,112); // confirmed history
+  for(const m of [7,8,9])await updateObservedHighs(f.client,f.store,sample(f.store,113),at(m));
   assert.equal(f.posted.length,1);
-  assert.equal(f.store.config.tokens[0].h,112);
-  await updateObservedHighs(f.client,f.store,sample(f.store,113),at(32));
-  assert.equal(f.posted.length,1);
-  for(const m of [34,35,36])await updateObservedHighs(f.client,f.store,sample(f.store,114),at(m));
+  assert.equal(f.store.config.tokens[0].h,113);
+  for(const m of [33,34,35])await updateObservedHighs(f.client,f.store,sample(f.store,114),at(m));
   assert.equal(f.posted.length,2);
-  assert.equal(f.store.config.tokens[0].t,Math.floor(Date.UTC(2026,10,23,0,36,0)/1000));
+  assert.equal(f.store.config.tokens[0].t,Math.floor(Date.UTC(2026,10,23,0,35,0)/1000));
 });
 test('configured zero percent still enforces the five-percent minimum',async()=>{
   const f=fixture({baseline:100,minPct:0});
-  await updateObservedHighs(f.client,f.store,sample(f.store,104),at(0));
+  for(const m of [0,1,2])await updateObservedHighs(f.client,f.store,sample(f.store,104),at(m));
   assert.equal(f.posted.length,0);
   assert.equal(f.store.config.tokens[0].h,104);
-  for(const m of [1,2,3])await updateObservedHighs(f.client,f.store,sample(f.store,106),at(m));
+  for(const m of [3,4,5])await updateObservedHighs(f.client,f.store,sample(f.store,106),at(m));
   assert.equal(f.posted.length,1);
 });
 test('candidate that drops back below threshold cannot trigger later',async()=>{
@@ -261,6 +262,7 @@ test('manually recorded $48.7K ATH blocks false new-high alerts until a meaningf
   await updateObservedHighs(f.client,f.store,sample(f.store,49000),{now:()=>new Date('2026-11-23T00:01:00Z')});
   assert.equal(f.posted.length,0);
   await updateObservedHighs(f.client,f.store,sample(f.store,52000),{now:()=>new Date('2026-11-23T00:02:00Z')});
+  await updateObservedHighs(f.client,f.store,sample(f.store,52000),{now:()=>new Date('2026-11-23T00:03:00Z')});
   assert.equal(f.posted.length,1);
   assert.match(f.posted[0].embeds[0].description,/\$48\.70K/);
   assert.match(f.posted[0].embeds[0].description,/\$52\.00K/);
