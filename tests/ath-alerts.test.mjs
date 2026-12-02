@@ -1,8 +1,22 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { updateObservedHighs, createHighAlertEmbed, createDashboardEmbeds, parseConfig, serializeConfig, createStorageEmbed } from '../src/tracker.js';
+import { updateObservedHighs as coreUpdateObservedHighs, createHighAlertEmbed, createDashboardEmbeds, parseConfig, serializeConfig, createStorageEmbed } from '../src/tracker.js';
 import { executeTrackerCommand } from '../src/commands.js';
 import { editInteractionResponse } from '../src/discord.js';
+
+
+function updateObservedHighs(client, store, entries, options = {}) {
+  // Normal ATH logic tests use an agreeing independent quote. Dedicated
+  // verification tests separately assert the actual GeckoTerminal parsing
+  // and fail-closed paths.
+  const priceFetcher = options.priceFetcher || (async () => ({
+    ok: true,
+    json: async () => ({ data: { attributes: {
+      token_prices: { [entries[0].token.address]: String(entries[0].pair.priceUsd) },
+    } } }),
+  }));
+  return coreUpdateObservedHighs(client, store, entries, { ...options, priceFetcher });
+}
 
 const SOL='So11111111111111111111111111111111111111112';
 const STORE='423456789012345678', MSG='523456789012345678', ALERT='623456789012345678', DASH='723456789012345678';
