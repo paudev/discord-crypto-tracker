@@ -221,7 +221,8 @@ test('serialized diagnostics, pinned pool and warning history fit private embed 
    tokens:Array.from({length:25},(_,i)=>({chain:'solana',address:SOL.slice(0,-1)+chars[i],
      symbol:'TOK'+i,p:'pool-'+i,d:[1795824000,0,0],
      r:['pool-'+i,12000,0.0001,1795823940,0,1795823999,1795824010],
-     h:120000,a:120000,b:130000,q:[1795824000,'pool-'+i,120000,2,1795824060],s:1795824020,t:1795824030}))};
+     h:120000,a:120000,b:130000,q:[1795824000,'pool-'+i,120000,2,1795824060],
+     y:[1795824030,'pool-'+i,120000,0.0001,12000],s:1795824020,t:1795824030}))};
  const embed=createStorageEmbed(cfg);
  assert.ok(embed.description.length<=4096);
  assert.deepEqual(parseConfig({embeds:[embed]}),cfg);
@@ -276,7 +277,9 @@ test('high-entropy maximum 25-token alert history fits Discord storage after upg
        1760000000+Math.floor(rnd()*9e7),1760000000+Math.floor(rnd()*9e7)],
      h:Math.floor(rnd()*1e8),a:Math.floor(rnd()*1e8),
      b:Math.floor(rnd()*1e8),t:1760000000+Math.floor(rnd()*9e7),
-     s:1760000000+Math.floor(rnd()*9e7),q:[1760000000+Math.floor(rnd()*9e7),pool,Math.floor(rnd()*1e8),2,1760000000+Math.floor(rnd()*9e7)]};
+     s:1760000000+Math.floor(rnd()*9e7),
+     y:[1760000000+Math.floor(rnd()*9e7),pool,Math.floor(rnd()*1e8),Number(rnd().toPrecision(9)),Math.floor(rnd()*1e6)],
+     q:[1760000000+Math.floor(rnd()*9e7),pool,Math.floor(rnd()*1e8),2,1760000000+Math.floor(rnd()*9e7)]};
  });
  const cfg={version:1,dashboardChannelId:DASH,athChannelId:ATH,
    rugChannelId:RUG,selloffChannelId:SELL,cv:8,tokens};
