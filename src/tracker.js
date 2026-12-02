@@ -545,6 +545,13 @@ export async function updateObservedHighs(client, store, entries, { now, persist
       if (token.q) { delete token.q; changed = true; }
       continue; // A missing MC also breaks ATH spike confirmation.
     }
+    // DEX Screener can report a different price on another liquid pool.
+    // Repeating one misleading quote is not enough when independent pools
+    // in the same DEX response materially disagree.
+    if (pair?._athPoolConsensus?.discordant) {
+      if (token.q) { delete token.q; changed = true; }
+      continue;
+    }
     const previous = Number(token.h);
     if (!Number.isFinite(previous) || previous <= 0) {
       token.h = marketCap;
@@ -1051,6 +1058,7 @@ export function buildAlertDiagnostics(token, pair, config, clock = new Date(), l
         (earlyCooldown ? ' · early-warning cooldown' : '') +
         (before[5] ? ' · confirmation pending' : '')),
     '**ATH:** ' + (!config.athChannelId ? 'Notifications off' :
+      pair?._athPoolConsensus?.discordant ? 'Blocked · conflicting prices across liquid DEX pools' :
       mc == null ? 'No live market cap' :
       'MC ' + formatCompact(mc, {usd:true}) + ' · recorded high ' +
         formatCompact(athBase, {usd:true}) +
