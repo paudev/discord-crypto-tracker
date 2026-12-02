@@ -914,10 +914,25 @@ export async function saveRefreshState(client, store) {
         const local = localByKey.get(remote.chain + ':' + remote.address);
         if (!local) return remote; // do not resurrect tokens removed by a command
         const merged = { ...remote };
-        for (const property of ['h','a','t','s']) {
-          const value = mergeMax(local[property], remote[property]);
-          if (value) merged[property] = value;
+        // Administrator-initiated ATH rebaselines must be honored even if a
+        // refresh began with an older (and potentially false) high. Cooldowns
+        // for other alert families remain monotonic.
+        const localReset = Number(local.z) || 0;
+        const remoteReset = Number(remote.z) || 0;
+        if (localReset !== remoteReset) {
+          const resetState = localReset > remoteReset ? local : remote;
+          for (const property of ['h', 'a', 't']) {
+            if (resetState[property] !== undefined) merged[property] = resetState[property];
+            else delete merged[property];
+          }
+          merged.z = Math.max(localReset, remoteReset);
+        } else {
+          for (const property of ['h', 'a', 't']) {
+            const value = mergeMax(local[property], remote[property]);
+            if (value) merged[property] = value;
+          }
         }
+        merged.s = mergeMax(local.s, remote.s) || undefined;
         if (!merged.b && local.b) merged.b = local.b;
         const older = Array.isArray(remote.r) ? remote.r : null;
         const newer = Array.isArray(local.r) ? local.r : null;
@@ -936,8 +951,11 @@ export async function saveRefreshState(client, store) {
         if (localAt >= remoteAt && Array.isArray(local.d)) {
           merged.d = local.d;
           if (local.p) merged.p = local.p;
-          if (local.q) merged.q = local.q;
-          else delete merged.q;
+          // Do not bring back a pending ATH candidate from before a reset.
+          if (localReset >= remoteReset) {
+            if (local.q) merged.q = local.q;
+            else delete merged.q;
+          }
           if (local.symbol) merged.symbol = local.symbol;
         }
         return merged;
