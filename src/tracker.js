@@ -963,10 +963,17 @@ export async function saveRefreshState(client, store) {
             else delete merged[property];
           }
           merged.z = Math.max(localReset, remoteReset);
+          if (resetState.y) merged.y = resetState.y;
+          else delete merged.y;
         } else {
           for (const property of ['h', 'a', 't']) {
             const value = mergeMax(local[property], remote[property]);
             if (value) merged[property] = value;
+          }
+          const localAuditTime = Number(local.y?.[0]) || 0;
+          const remoteAuditTime = Number(remote.y?.[0]) || 0;
+          if (localAuditTime >= remoteAuditTime && Array.isArray(local.y)) {
+            merged.y = local.y;
           }
         }
         merged.s = mergeMax(local.s, remote.s) || undefined;
@@ -1072,6 +1079,12 @@ export function buildAlertDiagnostics(token, pair, config, clock = new Date(), l
         (criticalCooldown ? ' · critical cooldown' : '') +
         (earlyCooldown ? ' · early-warning cooldown' : '') +
         (before[5] ? ' · confirmation pending' : '')),
+    ...(Array.isArray(token.y) && token.y.length >= 5 ?
+      ['Last ATH source: <t:' + Number(token.y[0]) + ':f> · pool ' +
+        String.fromCharCode(96) + safeText(String(token.y[1]), 24) + String.fromCharCode(96) +
+        ' · MC ' + formatCompact(Number(token.y[2]), { usd: true }) +
+        ' · price ' + formatPrice(token.y[3]) +
+        ' · liquidity ' + formatCompact(Number(token.y[4]), { usd: true })] : []),
     '**ATH:** ' + (!config.athChannelId ? 'Notifications off' :
       pair?._athPoolConsensus?.discordant ? 'Blocked · conflicting prices across liquid DEX pools' :
       mc == null ? 'No live market cap' :
