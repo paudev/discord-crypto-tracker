@@ -461,6 +461,8 @@ test('authenticated refresh registers the ATH preview slash command once and rem
       assert.ok(command.options.some(x=>x.name==='selloff-preview'));
       assert.ok(command.options.some(x=>x.name==='alert-diagnostics'));
       assert.ok(command.options.some(x=>x.name==='ath-rebaseline'));
+      assert.ok(command.options.some(x=>x.name==='ath-mute'));
+      assert.ok(command.options.some(x=>x.name==='ath-unmute'));
       assert.ok(command.options.length<=25);
       return [{name:'tracker'}];
     }
@@ -469,7 +471,7 @@ test('authenticated refresh registers the ATH preview slash command once and rem
   const store=await loadStore(client,GUILD);
   assert.equal(await syncTrackerCommandsIfNeeded(client,store,APP,GUILD),true);
   assert.equal(puts,1);
-  assert.equal((await loadStore(client,GUILD)).config.cv,9);
+  assert.equal((await loadStore(client,GUILD)).config.cv,10);
   assert.equal(await syncTrackerCommandsIfNeeded(client,store,APP,GUILD),false);
   assert.equal(puts,1);
 });
