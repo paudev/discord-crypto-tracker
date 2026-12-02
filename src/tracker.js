@@ -86,7 +86,9 @@ export function serializeConfig(config) {
       let mask = 0;
       if (item.r?.[0] && item.p === item.r[0]) { delete item.p; mask |= 1; }
       if (item.r?.[0] && item.q?.[1] === item.r[0]) {
-        item.q = [item.q[0]]; mask |= 2;
+        // Only deduplicate the pool key. Preserve the remaining verification
+        // fields (first cap, consecutive check count, most recent timestamp).
+        item.q = [item.q[0], 0, ...item.q.slice(2)]; mask |= 2;
       }
       if (mask) item._c = mask;
       return item;
