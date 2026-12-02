@@ -419,6 +419,7 @@ export async function executeTrackerCommand({ interaction, client, applicationId
     token.t = Math.floor(resetTime / 1000);
     token.z = resetTime; // Protect this correction against older in-flight refreshes.
     delete token.q;
+    delete token.y; // An admin correction also invalidates the prior ATH source audit.
     if (pair?.pairAddress) token.p = poolKey(pair);
     await saveStore(client, store);
     const symbol = safeText(token.symbol || pair?.baseToken?.symbol || token.address, 24);
