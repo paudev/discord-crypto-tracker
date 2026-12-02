@@ -56,45 +56,72 @@ test('a saved rug pool remains preferred on the single-token DEX endpoint',async
  assert.equal(value.pairAddress,'established');
 });
 
-test('previous ATH rule allows a 42.81% rise immediately if above 5% and out of cooldown',async()=>{
- const fx=f(), sampled=market({mc:242870,price:.000243});
- const first=await updateObservedHighs(fx.client,fx.store,entry(fx,sampled),clock(37));
- assert.equal(first.alerts,1);
- assert.equal(fx.token.h,242870);
- assert.equal(fx.token.a,242870);
+test('STOW-like 42.81% false ATH never posts after a single DEX high reading',async()=>{
+ const fx=f(), suspicious=market({mc:242870,price:.000243});
+ for (const minute of [37,38]) {
+   const seen=await updateObservedHighs(fx.client,fx.store,entry(fx,suspicious),clock(minute));
+   assert.equal(seen.alerts,0);
+   assert.equal(fx.token.h,170070);
+   assert.equal(fx.token.a,170070);
+ }
+ assert.equal(fx.token.q[3],2);
+ assert.equal(fx.messages.length,0);
+ const recovered=await updateObservedHighs(fx.client,fx.store,
+   entry(fx,market({mc:169000,price:.000169})),clock(39));
+ assert.equal(recovered.alerts,0);
+ assert.equal(fx.token.h,170070);
  assert.equal(fx.token.q,undefined);
- assert.equal(fx.messages.length,1);
+});
+test('STOW-like legitimate high still posts after three stable readings',async()=>{
+ const fx=f();
+ await updateObservedHighs(fx.client,fx.store,entry(fx,market({mc:242870})),clock(37));
+ await updateObservedHighs(fx.client,fx.store,entry(fx,market({mc:241000})),clock(38));
+ assert.equal(fx.messages.length,0);
+ const confirmed=await updateObservedHighs(fx.client,fx.store,
+   entry(fx,market({mc:240000})),clock(39));
+ assert.equal(confirmed.alerts,1);
+ assert.equal(fx.token.h,240000);
  assert.equal(fx.messages[0].path,'/channels/'+ATH+'/messages');
 });
-test('same or lower market cap does not re-alert after a normal 42.81% increase',async()=>{
- const fx=f(),sampled=market({mc:242870,price:.000243});
- await updateObservedHighs(fx.client,fx.store,entry(fx,sampled),clock(37));
- const next=await updateObservedHighs(fx.client,fx.store,
-   entry(fx,market({mc:241000,price:.000241})),clock(38));
- assert.equal(next.alerts,0);
- assert.equal(fx.token.h,242870);
- assert.equal(fx.messages.length,1);
-});
-test('previous rule does not demand extra confirmation for 5%-20% increases after a pool switch',async()=>{
+test('pool switches require three same-pool readings at the original 5% minimum',async()=>{
  const fx=f();
  fx.token.d=[1796216400,0,1];
- const posted=await updateObservedHighs(fx.client,fx.store,
-   entry(fx,market({mc:185000,pool:'new-pool'})),clock(37));
- assert.equal(posted.alerts,1);
- assert.equal(fx.token.h,185000);
+ await updateObservedHighs(fx.client,fx.store,entry(fx,market({mc:185000,pool:'new-pool'})),clock(37));
+ await updateObservedHighs(fx.client,fx.store,entry(fx,market({mc:184000,pool:'new-pool'})),clock(38));
+ assert.equal(fx.messages.length,0);
+ assert.equal(fx.token.h,170070);
+ fx.token.d=[1796216520,0,0];
+ await updateObservedHighs(fx.client,fx.store,entry(fx,market({mc:183000,pool:'new-pool'})),clock(39));
+ assert.equal(fx.messages.length,1);
+ assert.equal(fx.token.h,183000);
 });
-test('extreme spike >150% and >$10k still waits for a second valid sample',async()=>{
+test('a large unconfirmed ATH loses confirmation if market cap falls over 10%',async()=>{
  const fx=f();
  await updateObservedHighs(fx.client,fx.store,entry(fx,market({mc:460000})),clock(37));
  assert.equal(fx.messages.length,0);
  assert.equal(fx.token.h,170070);
- assert.ok(fx.token.q);
- const next=await updateObservedHighs(fx.client,fx.store,
-   entry(fx,market({mc:160000})),clock(38));
+ const next=await updateObservedHighs(fx.client,fx.store,entry(fx,market({mc:260000})),clock(38));
  assert.equal(next.alerts,0);
- assert.equal(fx.token.q,undefined);
+ assert.equal(fx.token.q[3],1);
  assert.equal(fx.messages.length,0);
  assert.equal(fx.token.h,170070);
+});
+test('muted STOW cannot generate ATH posts but other warning families remain available',async()=>{
+ const fx=f({token:{chain:'solana',address:ADDRESS,symbol:'STOW',
+   h:170070,a:170070,am:true,
+   r:['canonical-pool',12000,0.00017,Math.floor(Date.UTC(2026,11,2,6,36)/1000),0]}});
+ const high=market({mc:257970,price:.000258});
+ for(const minute of [37,38,39]) {
+   const result=await updateObservedHighs(fx.client,fx.store,entry(fx,high),clock(minute));
+   assert.equal(result.alerts,0);
+ }
+ assert.equal(fx.messages.length,0);
+ const drop=market({pool:'canonical-pool',liq:1900,price:.00004,mc:45000,m5:-25,buys:8,sells:30});
+ const rug=await updateRugWatch(fx.client,fx.store,entry(fx,drop),clock(40));
+ const sell=await updateLargeSelloffs(fx.client,fx.store,entry(fx,drop),clock(40));
+ assert.equal(rug.rugAlerts,1);
+ assert.equal(sell.selloffAlerts,1);
+ assert.deepEqual(fx.messages.map(m=>m.path),['/channels/'+RUG+'/messages','/channels/'+SELL+'/messages']);
 });
 
 test('rug and selloff detectors still fire from the pinned pool when their genuine conditions are met',async()=>{
