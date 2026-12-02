@@ -46,7 +46,10 @@ export async function fetchTokenPair(token, fetcher = globalThis.fetch) {
   const response = await fetcher(url, { headers: { Accept: 'application/json' }, signal: AbortSignal.timeout(11000) });
   if (!response.ok) throw new Error(`DEX Screener returned HTTP ${response.status}`);
   const pairs = await response.json();
-  return selectBestPair(pairs, { chain, address });
+  // Preserve the tracked pool on the single-token endpoint too. Without this,
+  // a one-token watchlist silently switches to the most liquid pool on every
+  // refresh, while multi-token watchlists correctly retain their pool.
+  return selectBestPair(pairs, { chain, address, p: token.p, r: token.r });
 }
 
 export async function fetchAllPairs(tokens, fetcher = globalThis.fetch) {

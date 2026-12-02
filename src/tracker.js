@@ -557,17 +557,25 @@ export async function updateObservedHighs(client, store, entries, { now, persist
       token.a = previous;
       changed = true;
     }
-    // Exceptionally large one-minute jumps can reflect bad data from a DEX
-    // pool. Require another consecutive reading before recording/announcing
-    // an increase of >150% and at least $10k.
-    const isSpike = marketCap > previous * 2.5 && marketCap - previous > 10_000;
-    if (isSpike) {
+    // A single DEX sample can show a false market-cap high, particularly
+    // after the selected pool changes. Confirm gains >=20% and >=$10K, and
+    // ALL new highs observed on a pool switch, before recording or posting.
+    // This also covers the 42.81% STOW false-high scenario (which bypassed
+    // the old >150% spike check).
+    const pending = Array.isArray(token.q) ? token.q : null;
+    const switchedPool = token.d?.[2] === 1;
+    const needsConfirmation = Boolean(pending) || switchedPool ||
+      (marketCap >= previous * 1.20 && marketCap - previous >= 10_000);
+    if (needsConfirmation && marketCap > previous) {
       const ts = Math.floor(clock.getTime() / 1000);
       const key = poolKey(pair);
-      const pending = Array.isArray(token.q) ? token.q : null;
       const elapsed = ts - (Number(pending?.[0]) || 0);
-      if (!pending || pending[1] !== key || elapsed < 30 || elapsed > 300) {
-        token.q = [ts, key];
+      const firstCap = Number(pending?.[2]);
+      const maintainedHigh = !Number.isFinite(firstCap) || firstCap <= 0 ||
+        marketCap >= firstCap * 0.90;
+      if (switchedPool || !key || !pending || pending[1] !== key ||
+          elapsed < 30 || elapsed > 300 || !maintainedHigh) {
+        token.q = [ts, key, marketCap];
         changed = true;
         continue;
       }
@@ -906,10 +914,25 @@ export async function saveRefreshState(client, store) {
         const local = localByKey.get(remote.chain + ':' + remote.address);
         if (!local) return remote; // do not resurrect tokens removed by a command
         const merged = { ...remote };
-        for (const property of ['h','a','t','s']) {
-          const value = mergeMax(local[property], remote[property]);
-          if (value) merged[property] = value;
+        // Administrator-initiated ATH rebaselines must be honored even if a
+        // refresh began with an older (and potentially false) high. Cooldowns
+        // for other alert families remain monotonic.
+        const localReset = Number(local.z) || 0;
+        const remoteReset = Number(remote.z) || 0;
+        if (localReset !== remoteReset) {
+          const resetState = localReset > remoteReset ? local : remote;
+          for (const property of ['h', 'a', 't']) {
+            if (resetState[property] !== undefined) merged[property] = resetState[property];
+            else delete merged[property];
+          }
+          merged.z = Math.max(localReset, remoteReset);
+        } else {
+          for (const property of ['h', 'a', 't']) {
+            const value = mergeMax(local[property], remote[property]);
+            if (value) merged[property] = value;
+          }
         }
+        merged.s = mergeMax(local.s, remote.s) || undefined;
         if (!merged.b && local.b) merged.b = local.b;
         const older = Array.isArray(remote.r) ? remote.r : null;
         const newer = Array.isArray(local.r) ? local.r : null;
@@ -928,8 +951,11 @@ export async function saveRefreshState(client, store) {
         if (localAt >= remoteAt && Array.isArray(local.d)) {
           merged.d = local.d;
           if (local.p) merged.p = local.p;
-          if (local.q) merged.q = local.q;
-          else delete merged.q;
+          // Do not bring back a pending ATH candidate from before a reset.
+          if (localReset >= remoteReset) {
+            if (local.q) merged.q = local.q;
+            else delete merged.q;
+          }
           if (local.symbol) merged.symbol = local.symbol;
         }
         return merged;
@@ -952,6 +978,14 @@ export function buildAlertDiagnostics(token, pair, config, clock = new Date(), l
     d[1] === 2 ? 'DEX API error' : 'No saved sample yet';
   const pool = poolKey(pair) || token.p || token.r?.[0] || 'Unknown';
   const sell = detectLargeSelloff(pair);
+  const sellWindows = pair ? ['m5', 'h1', 'h6'].map((window, i) => {
+    const change = pair.priceChange?.[window], counts = pair.txns?.[window];
+    const pct = change == null || !Number.isFinite(Number(change)) ? 'n/a' :
+      Number(change).toFixed(1) + '%';
+    const buys = Number.isSafeInteger(Number(counts?.buys)) && counts?.buys != null ? counts.buys : '?';
+    const sells = Number.isSafeInteger(Number(counts?.sells)) && counts?.sells != null ? counts.sells : '?';
+    return ['5m','1h','6h'][i] + ' ' + pct + ' · ' + buys + 'B/' + sells + 'S';
+  }).join(' | ') : '';
   const sellCooldown = token.s && clock.getTime() - Number(token.s) * 1000 < SELLOFF_ALERT_COOLDOWN_MS;
   const mc = observedMarketCap(pair);
   const athBase = Math.max(Number(token.h) || 0, Number(token.b) || 0);
@@ -982,7 +1016,8 @@ export function buildAlertDiagnostics(token, pair, config, clock = new Date(), l
   const earlyCooldown = before[6] && clock.getTime() - Number(before[6]) * 1000 < EARLY_LIQUIDITY_COOLDOWN_MS;
   const parts = [
     '**Alert Diagnostics · ' + symbol + '**',
-    'Last scheduled check: ' + (lastAt ? '<t:' + lastAt + ':R> · ' + status : 'Not yet sampled'),
+    'Last scheduled check: ' + (lastAt ? '<t:' + lastAt + ':R> · ' + status +
+      (clock.getTime() / 1000 - lastAt > 180 ? ' · ⚠️ Refresh overdue' : '') : 'Not yet sampled'),
     'Selected pool: ' + String.fromCharCode(96) + safeText(pool, 24) + String.fromCharCode(96) +
       (d[2] ? ' · changed on latest check' : ''),
     'Live lookup: ' + (lookupError ? 'API error: ' + safeText(lookupError, 75) :
@@ -991,6 +1026,7 @@ export function buildAlertDiagnostics(token, pair, config, clock = new Date(), l
       sell ? (sell.window + ' conditions met' + (sellCooldown ? ' · cooldown active' : ' · eligible now')) :
       'No 5m, 1h or 6h condition met') +
       (token.s ? ' · last alert <t:' + Number(token.s) + ':R>' : ''),
+    ...(sellWindows ? ['Windows: ' + sellWindows] : []),
     '**Rug/Liquidity:** ' + (!config.rugChannelId ? 'Disabled' :
       drop === null ? 'No recent same-pool baseline; waiting for samples' :
       drop.toFixed(1) + '% USD liquidity drop from baseline' +

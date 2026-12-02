@@ -460,6 +460,7 @@ test('authenticated refresh registers the ATH preview slash command once and rem
       assert.ok(command.options.some(x=>x.name==='selloff-channel'));
       assert.ok(command.options.some(x=>x.name==='selloff-preview'));
       assert.ok(command.options.some(x=>x.name==='alert-diagnostics'));
+      assert.ok(command.options.some(x=>x.name==='ath-rebaseline'));
       assert.ok(command.options.length<=25);
       return [{name:'tracker'}];
     }
@@ -468,7 +469,7 @@ test('authenticated refresh registers the ATH preview slash command once and rem
   const store=await loadStore(client,GUILD);
   assert.equal(await syncTrackerCommandsIfNeeded(client,store,APP,GUILD),true);
   assert.equal(puts,1);
-  assert.equal((await loadStore(client,GUILD)).config.cv,8);
+  assert.equal((await loadStore(client,GUILD)).config.cv,9);
   assert.equal(await syncTrackerCommandsIfNeeded(client,store,APP,GUILD),false);
   assert.equal(puts,1);
 });
@@ -643,4 +644,58 @@ test('per-token alert diagnostics reports pool and check status without changing
    client,applicationId:APP,fetcher:pairResponse,
  });
  assert.match(unknown,/No matching tracked token/);
+});
+
+
+test('ATH rebaseline repairs a false recorded high without touching Rug or Selloff channels',async()=>{
+ const client=createFakeDiscord();
+ await selectStorageChannel(client,{guildId:GUILD,targetId:PRIVATE,fallbackDashboardChannelId:GENERAL});
+ const store=await loadStore(client,GUILD);
+ const originalRug='623456789012345678', originalSelloff='723456789012345678';
+ store.config.rugChannelId=originalRug;
+ store.config.selloffChannelId=originalSelloff;
+ store.config.tokens=[{chain:'solana',address:SOL,symbol:'STOW',
+   h:242870,a:242870,t:1796216400,b:130000,s:1796216200,
+   p:'wrong-pool',r:['wrong-pool',12000,0.000243,1796216400,0]}];
+ await saveStore(client,store);
+ const fetcher=async()=>({ok:true,json:async()=>[
+   {chainId:'solana',pairAddress:'most-liquid',baseToken:{address:SOL,symbol:'STOW'},
+    priceUsd:'0.00013',marketCap:128000,liquidity:{usd:18000}},
+   {chainId:'solana',pairAddress:'wrong-pool',baseToken:{address:SOL,symbol:'STOW'},
+    priceUsd:'0.000243',marketCap:242870,liquidity:{usd:100}},
+ ]});
+ const result=await executeTrackerCommand({
+   interaction:interaction('ath-rebaseline',[
+     opt('token',SOL),opt('market-cap',128000)
+   ]),
+   client,applicationId:APP,fetcher,
+ });
+ assert.match(result,/Rebaselined observed ATH/);
+ assert.match(result,/\$128,000/);
+ assert.match(result,/historical ATH reference is unchanged/);
+ const current=(await loadStore(client,GUILD)).config;
+ assert.equal(current.tokens[0].h,128000);
+ assert.equal(current.tokens[0].a,128000);
+ assert.equal(current.tokens[0].p,'most-liquid');
+ assert.equal(current.tokens[0].q,undefined);
+ assert.ok(current.tokens[0].z>0);
+ assert.equal(current.tokens[0].b,130000);
+ assert.equal(current.tokens[0].s,1796216200);
+ assert.deepEqual(current.tokens[0].r,['wrong-pool',12000,0.000243,1796216400,0]);
+ assert.equal(current.rugChannelId,originalRug);
+ assert.equal(current.selloffChannelId,originalSelloff);
+});
+test('ATH rebaseline requires a valid live or manually checked market cap',async()=>{
+ const client=createFakeDiscord();
+ await selectStorageChannel(client,{guildId:GUILD,targetId:PRIVATE,fallbackDashboardChannelId:GENERAL});
+ const store=await loadStore(client,GUILD);
+ store.config.tokens=[{chain:'solana',address:SOL,symbol:'STOW',h:242870,a:242870}];
+ await saveStore(client,store);
+ const unavailable=async()=>({ok:true,json:async()=>[]});
+ const result=await executeTrackerCommand({
+   interaction:interaction('ath-rebaseline',[opt('token',SOL)]),
+   client,applicationId:APP,fetcher:unavailable,
+ });
+ assert.match(result,/market-cap/);
+ assert.equal((await loadStore(client,GUILD)).config.tokens[0].h,242870);
 });
