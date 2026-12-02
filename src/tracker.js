@@ -1,6 +1,6 @@
 import { CONFIG_MARKER, MAX_TOKENS, safeText } from './discord.js';
 import { fetchAllPairs, poolKey } from './dexscreener.js';
-import { verifySolanaAthPrice } from './ath-price.js';
+import { verifyDexAthQuote } from './ath-price.js';
 import { deflateRawSync, inflateRawSync, brotliCompressSync, brotliDecompressSync, constants as zlibConstants } from 'node:zlib';
 
 const CONFIG_CHANNEL_NAME = 'crypto-tracker-data';
@@ -615,30 +615,41 @@ export async function updateObservedHighs(client, store, entries, { now, persist
       delete token.q;
       changed = true;
     }
-    if (channelId && token.chain === 'solana') {
-      const verified = await verifySolanaAthPrice(token, pair, priceFetcher);
+    // The quoted USD price and market cap must be re-read from the SAME
+    // exact pool through DEX Screener's pair endpoint. Use the FRESH value,
+    // not the initial batch's marketCap, for ATH comparisons and the card.
+    let confirmedPair = pair, confirmedCap = marketCap;
+    if (channelId) {
+      const verified = await verifyDexAthQuote(token, pair, priceFetcher);
       if (!verified.verified) {
-        // A stable but stale/mispriced DEX pool can repeat the same false quote
-        // for minutes. Never save or announce its market cap if GeckoTerminal's
-        // independently selected token price does not corroborate it.
-        console.warn('[tracker:ath:verify] Rejected', token.chain, token.address,
-          'dexMarketCap=', marketCap, 'dexPrice=', pair?.priceUsd,
-          'independentPrice=', verified.externalPrice ?? 'n/a', 'reason=', verified.reason);
+        console.warn('[tracker:ath:verify] Rejected token=', token.address,
+          'pair=', pair?.pairAddress, 'originalMarketCap=', marketCap,
+          'originalPrice=', pair?.priceUsd, 'reason=', verified.reason,
+          'recheckedMarketCap=', verified.marketCap ?? 'unavailable',
+          'recheckedPrice=', verified.price ?? 'unavailable');
         continue;
       }
+      confirmedPair = verified.pair;
+      confirmedCap = verified.marketCap;
     }
+    // A candidate is not a high if the fresh quote is below the saved ATH.
+    if (confirmedCap <= previous) continue;
     const eligible = Boolean(channelId) && cooldownEnded &&
-      marketCap > Math.max(previous, manualHigh) && marketCap > baseline &&
-      ((marketCap / baseline - 1) * 100 + 1e-9) >= minimumPct;
-    token.h = marketCap;
+      confirmedCap > Math.max(previous, manualHigh) && confirmedCap > baseline &&
+      ((confirmedCap / baseline - 1) * 100 + 1e-9) >= minimumPct;
+    token.h = confirmedCap;
     changed = true;
     if (!eligible) continue;
     try {
       await client.request('/channels/' + channelId + '/messages', {
         method: 'POST',
-        body: { embeds: [createHighAlertEmbed(token, pair, baseline, marketCap, clock)], allowed_mentions: { parse: [] } },
+        body: { embeds: [createHighAlertEmbed(token, confirmedPair, baseline, confirmedCap, clock)], allowed_mentions: { parse: [] } },
       });
-      token.a = marketCap;
+      console.info('[tracker:ath:published] token=', token.address,
+        'pool=', confirmedPair.pairAddress, 'previousATH=', baseline,
+        'freshPrice=', confirmedPair.priceUsd, 'freshMarketCap=', confirmedCap,
+        'candidatePrice=', pair.priceUsd, 'candidateMarketCap=', marketCap);
+      token.a = confirmedCap;
       token.t = Math.floor(clock.getTime()/1000);
       alerts++;
     } catch (error) {

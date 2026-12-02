@@ -1,58 +1,73 @@
-// Independent ATH price check for Solana. DEX Screener is the dashboard feed;
-// GeckoTerminal routes through its own on-chain pool selection for the token.
-// This is invoked ONLY after minute-scale ATH confirmation, not each refresh.
-export const ATH_INDEPENDENT_PRICE_MAX_DEVIATION = 0.12;
+// ATH corroboration using a fresh pair-specific DEX Screener response.
+// This is deliberately the SAME data provider as the tracker. It detects
+// stale/misidentified pair snapshots, but cannot independently prove a DEX
+// quote was an on-chain lifetime high.
+export const ATH_REQUOTE_MAX_DEVIATION = 0.08;
 
-export async function verifySolanaAthPrice(token, pair, fetcher = globalThis.fetch) {
-  if (token.chain !== 'solana') return { verified: true, source: 'DEX observations only' };
-  const dexPrice = Number(pair?.priceUsd);
-  if (!Number.isFinite(dexPrice) || dexPrice <= 0) {
-    return { verified: false, reason: 'DEX price missing' };
+export async function verifyDexAthQuote(token, candidate, fetcher = globalThis.fetch) {
+  const id = String(candidate?.pairAddress || '').trim();
+  const chain = String(token?.chain || '').trim();
+  if (!id || !/^[a-z0-9]{2,18}$/i.test(chain)) {
+    return { verified: false, reason: 'Missing DEX pair identity' };
   }
-  const address = String(token.address || '');
-  if (!/^[1-9A-HJ-NP-Za-km-z]{32,44}$/.test(address)) {
-    return { verified: false, reason: 'Invalid Solana mint' };
+  const candidatePrice = Number(candidate?.priceUsd);
+  const candidateCap = Number(candidate?.marketCap);
+  if (!Number.isFinite(candidatePrice) || candidatePrice <= 0 ||
+      !Number.isFinite(candidateCap) || candidateCap <= 0) {
+    return { verified: false, reason: 'Missing candidate DEX price or market cap' };
   }
-  const url = 'https://api.geckoterminal.com/api/v2/simple/networks/solana/token_price/' +
-    encodeURIComponent(address) + '?include_market_cap=true&mcap_fdv_fallback=false';
+  const url = 'https://api.dexscreener.com/latest/dex/pairs/' +
+    encodeURIComponent(chain) + '/' + encodeURIComponent(id);
   try {
     const response = await fetcher(url, {
-      headers: { Accept: 'application/json;version=20230203' },
-      signal: AbortSignal.timeout(5500),
+      headers: { Accept: 'application/json' },
+      signal: AbortSignal.timeout(6500),
     });
-    if (!response.ok) {
-      return { verified: false, reason: 'GeckoTerminal HTTP ' + response.status };
+    if (!response.ok) return {
+      verified: false, reason: 'DEX pair recheck HTTP ' + response.status,
+    };
+    const data = await response.json();
+    const pairs = Array.isArray(data?.pairs) ? data.pairs : [];
+    const verifiedPair = pairs.find(p =>
+      p?.chainId === chain && p.pairAddress === id &&
+      (chain === 'solana' ? p.baseToken?.address === token.address :
+        String(p.baseToken?.address || '').toLowerCase() ===
+        String(token.address || '').toLowerCase()));
+    if (!verifiedPair) {
+      return { verified: false, reason: 'Pair or token identity could not be confirmed' };
     }
-    const body = await response.json();
-    const prices = body?.data?.attributes?.token_prices;
-    const externalPrice = Number(prices?.[address]);
-    if (!Number.isFinite(externalPrice) || externalPrice <= 0) {
-      return { verified: false, reason: 'Independent token price unavailable' };
+    const price = Number(verifiedPair.priceUsd);
+    const marketCap = Number(verifiedPair.marketCap);
+    if (!Number.isFinite(price) || price <= 0 ||
+        !Number.isFinite(marketCap) || marketCap <= 0) {
+      return { verified: false, reason: 'Confirmed DEX price or market cap missing' };
     }
-    // Use relative deviation with respect to the independent reference;
-    // an inflated DEX quote can never pass by using its own higher denominator.
-    const deviation = Math.abs(dexPrice / externalPrice - 1);
-    if (deviation > ATH_INDEPENDENT_PRICE_MAX_DEVIATION) {
-      return { verified: false, reason: 'DEX price differs from independent token price',
-        dexPrice, externalPrice, deviation };
+    const priceDeviation = Math.abs(price / candidatePrice - 1);
+    const capDeviation = Math.abs(marketCap / candidateCap - 1);
+    const firstImpliedSupply = candidateCap / candidatePrice;
+    const freshImpliedSupply = marketCap / price;
+    const supplyDeviation = Math.abs(freshImpliedSupply / firstImpliedSupply - 1);
+    if (priceDeviation > ATH_REQUOTE_MAX_DEVIATION ||
+        capDeviation > ATH_REQUOTE_MAX_DEVIATION ||
+        supplyDeviation > 0.05) {
+      return {
+        verified: false,
+        reason: 'Fresh DEX price, market cap or implied supply differs from candidate',
+        candidatePrice, price, candidateCap, marketCap,
+        priceDeviation, capDeviation, supplyDeviation,
+      };
     }
-    // CoinGecko can return null for a market cap whose circulating supply is
-    // unverified. Do not substitute FDV or mistake null for a true zero.
-    const externalMarketCapRaw = body?.data?.attributes?.market_cap_usd?.[address];
-    if (externalMarketCapRaw != null && externalMarketCapRaw !== '') {
-      const externalMarketCap = Number(externalMarketCapRaw);
-      const dexMarketCap = Number(pair?.marketCap);
-      if (Number.isFinite(externalMarketCap) && externalMarketCap > 0 &&
-          Number.isFinite(dexMarketCap) && dexMarketCap > 0 &&
-          Math.abs(dexMarketCap / externalMarketCap - 1) > 0.20) {
-        return { verified: false, reason: 'DEX market cap differs from independent market cap',
-          dexPrice, externalPrice, externalMarketCap };
-      }
-    }
-    return { verified: true, source: 'GeckoTerminal', dexPrice, externalPrice, deviation };
+    return {
+      verified: true, pair: verifiedPair, price, marketCap,
+      candidatePrice, candidateCap, priceDeviation, capDeviation,
+      source: 'DEX Screener pair-specific recheck',
+    };
   } catch (error) {
-    // Never send a public "verified ATH" if the independent check fails.
-    return { verified: false, reason: 'Independent price check unavailable: ' +
-      String(error?.message || 'error').slice(0, 80) };
+    // Do not publish or save a new ATH when this same-source recheck fails.
+    return {
+      verified: false,
+      reason: 'Fresh DEX pair price unavailable: ' +
+        String(error?.message || 'error').slice(0, 80),
+    };
   }
 }

@@ -6,14 +6,16 @@ import { updateObservedHighs as coreUpdateObservedHighs, updateRugWatch, updateL
 
 
 function updateObservedHighs(client, store, entries, options = {}) {
-  // Normal ATH logic tests use an agreeing independent quote. Dedicated
-  // verification tests separately assert the actual GeckoTerminal parsing
-  // and fail-closed paths.
+  // Standard ATH tests re-quote the exact DEX pair. Separate tests exercise
+  // price mismatches, wrong pool identifiers and recheck outages.
   const priceFetcher = options.priceFetcher || (async () => ({
-    ok: true,
-    json: async () => ({ data: { attributes: {
-      token_prices: { [entries[0].token.address]: String(entries[0].pair.priceUsd) },
-    } } }),
+    ok: true, json: async () => ({
+      pairs: [{
+        ...entries[0].pair,
+        chainId: entries[0].token.chain,
+        baseToken: { ...entries[0].pair.baseToken, address: entries[0].token.address },
+      }],
+    }),
   }));
   return coreUpdateObservedHighs(client, store, entries, { ...options, priceFetcher });
 }
