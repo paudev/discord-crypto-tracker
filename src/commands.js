@@ -66,6 +66,12 @@ export const TRACKER_COMMAND = {
       { type: STRING, name: 'token', description: 'Tracked symbol or contract address', required: true },
       { type: NUMBER, name: 'market-cap', description: 'Historical high USD value, e.g. 48700', required: true, min_value: 0.01 },
     ] },
+    { type: SUBCOMMAND, name: 'ath-mute', description: 'Stop ATH notifications for one token only', options: [
+      { type: STRING, name: 'token', description: 'Tracked symbol or contract address', required: true },
+    ] },
+    { type: SUBCOMMAND, name: 'ath-unmute', description: 'Resume ATH notifications for one token', options: [
+      { type: STRING, name: 'token', description: 'Tracked symbol or contract address', required: true },
+    ] },
     { type: SUBCOMMAND, name: 'ath-rebaseline', description: 'Correct a false observed ATH and reselect the most liquid pool', options: [
       { type: STRING, name: 'token', description: 'Tracked token symbol or contract address', required: true },
       { type: NUMBER, name: 'market-cap', description: 'Optional verified market cap in USD (otherwise use current DEX MC)', required: false, min_value: 0.01 },
@@ -81,7 +87,7 @@ export const TRACKER_COMMAND = {
 };
 
 
-const REGISTERED_COMMAND_REVISION = 9;
+const REGISTERED_COMMAND_REVISION = 10;
 
 /** Register newly added slash commands once from the existing authenticated refresh. */
 export async function syncTrackerCommandsIfNeeded(client, store, applicationId, guildId) {
@@ -119,6 +125,7 @@ const helpText = [
   '• `/tracker ath-status` — show sampled highs and ATH reference',
   '• `/tracker ath-set token:DREAD market-cap:48700` — save historical ATH reference',
   '• `/tracker ath-rebaseline token:GOO` — correct a false observed ATH and reselect the main pool',
+  '• `/tracker ath-mute token:STOW` · `/tracker ath-unmute token:STOW` — pause ATH for one token',
   '• `/tracker ath-preview` — show the exact live alert card without changing ATH records',
   '• `/tracker ath-off` — disable alerts',
   '• `/tracker rug-channel target:#rug-alerts` — warn on severe liquidity collapse',
@@ -351,7 +358,7 @@ export async function executeTrackerCommand({ interaction, client, applicationId
     store.config.athChannelId = channelId;
     store.config.athMinPct = minPct;
     await saveStore(client, store);
-    return '✅ High alerts enabled in <#' + channelId + '> with a ' + minPct + '% minimum gain and a 30-minute cooldown. Historical ATH references can be set with /tracker ath-set.';
+    return '✅ High alerts enabled in <#' + channelId + '> with a ' + minPct + '% minimum gain, three consecutive valid readings and a 30-minute cooldown. Historical ATH references can be set with /tracker ath-set.';
   }
   if (command.name === 'ath-off') {
     store.config.athChannelId = null;
@@ -368,10 +375,11 @@ export async function executeTrackerCommand({ interaction, client, applicationId
       const reference=Number(t.b);
       return (safeText(t.symbol||t.name,24)||'Unknown')+' · '+t.chain.toUpperCase()+
         ': observed '+(Number.isFinite(high)&&high>0?'$'+high.toLocaleString('en-US',{maximumFractionDigits:2}):'not sampled')+
-        (Number.isFinite(reference)&&reference>0?' · entered ATH $'+reference.toLocaleString('en-US',{maximumFractionDigits:2}):'');
+        (Number.isFinite(reference)&&reference>0?' · entered ATH $'+reference.toLocaleString('en-US',{maximumFractionDigits:2}):'')+
+        (t.am ? ' · ATH muted' : '');
     });
     return 'Observed market-cap highs\nChannel: ' + target +
-      '\nMinimum increase: ' + Math.max(5,store.config.athMinPct??0) + '% · Cooldown: 30 minutes' +
+      '\nMinimum increase: ' + Math.max(5,store.config.athMinPct??0) + '% · Three readings required · Cooldown: 30 minutes' +
       '\nPage ' + page + '/' + pageCount + '\n' + (lines.join('\n') || 'No tracked tokens') +
       '\nObserved highs are sampled; manually entered ATHs are not independently verified.';
   }
@@ -390,6 +398,25 @@ export async function executeTrackerCommand({ interaction, client, applicationId
       '. This user-entered value is not independently verified.';
   }
 
+  if (command.name === 'ath-mute' || command.name === 'ath-unmute') {
+    const matches = findTracked(store.config.tokens, optionValue(command, 'token'));
+    if (!matches.length) return 'No matching tracked token. Use its symbol or full contract address.';
+    if (matches.length > 1) return 'Multiple tokens use that symbol; specify the contract address.';
+    const token = matches[0];
+    if (command.name === 'ath-mute') {
+      token.am = true;
+      delete token.q;
+    } else {
+      delete token.am;
+      delete token.q;
+    }
+    await saveStore(client, store);
+    return (command.name === 'ath-mute'
+      ? '🔕 ATH notifications muted for **'
+      : '🔔 ATH notifications resumed for **') +
+      (safeText(token.symbol || token.name, 24) || 'this token') +
+      '**. Rug Watch and Selloff Watch remain active. Other token ATH alerts are unchanged.';
+  }
   if (command.name === 'ath-rebaseline') {
     const matches = findTracked(store.config.tokens, optionValue(command, 'token'));
     if (!matches.length) return 'No matching tracked token. Provide its symbol or contract address.';
