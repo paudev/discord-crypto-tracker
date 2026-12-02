@@ -632,8 +632,10 @@ export async function updateObservedHighs(client, store, entries, { now, persist
       });
       // Save enough context to diagnose which pool/price caused the NEXT ATH
       // without needing old runtime logs or another market-data provider.
-      token.y = [Math.floor(clock.getTime()/1000), poolKey(pair), marketCap,
-        Number(pair.priceUsd), Number(pair.liquidity?.usd) || 0];
+      // token.t and token.a already retain timestamp and MC; store only
+      // the market source fields that those records do not contain.
+      token.y = [poolKey(pair), Number(pair.priceUsd),
+        Math.round(Number(pair.liquidity?.usd) || 0)];
       console.info('[tracker:ath:published] token=', token.address,
         'pool=', pair.pairAddress, 'previousATH=', baseline, 'price=', pair.priceUsd,
         'marketCap=', marketCap, 'poolLiquidity=', pair.liquidity?.usd,
@@ -970,11 +972,11 @@ export async function saveRefreshState(client, store) {
             const value = mergeMax(local[property], remote[property]);
             if (value) merged[property] = value;
           }
-          const localAuditTime = Number(local.y?.[0]) || 0;
-          const remoteAuditTime = Number(remote.y?.[0]) || 0;
-          if (localAuditTime >= remoteAuditTime && Array.isArray(local.y)) {
-            merged.y = local.y;
-          }
+          const localAuditTime = Array.isArray(local.y) ? Number(local.t) || 0 : 0;
+          const remoteAuditTime = Array.isArray(remote.y) ? Number(remote.t) || 0 : 0;
+          if (localAuditTime > remoteAuditTime) merged.y = local.y;
+          else if (remoteAuditTime > 0) merged.y = remote.y;
+          else delete merged.y;
         }
         merged.s = mergeMax(local.s, remote.s) || undefined;
         if (!merged.b && local.b) merged.b = local.b;
@@ -1079,12 +1081,12 @@ export function buildAlertDiagnostics(token, pair, config, clock = new Date(), l
         (criticalCooldown ? ' · critical cooldown' : '') +
         (earlyCooldown ? ' · early-warning cooldown' : '') +
         (before[5] ? ' · confirmation pending' : '')),
-    ...(Array.isArray(token.y) && token.y.length >= 5 ?
-      ['Last ATH source: <t:' + Number(token.y[0]) + ':f> · pool ' +
-        String.fromCharCode(96) + safeText(String(token.y[1]), 24) + String.fromCharCode(96) +
-        ' · MC ' + formatCompact(Number(token.y[2]), { usd: true }) +
-        ' · price ' + formatPrice(token.y[3]) +
-        ' · liquidity ' + formatCompact(Number(token.y[4]), { usd: true })] : []),
+    ...(Array.isArray(token.y) && token.y.length >= 3 && Number(token.t) > 0 ?
+      ['Last ATH source: <t:' + Number(token.t) + ':f> · pool ' +
+        String.fromCharCode(96) + safeText(String(token.y[0]), 24) + String.fromCharCode(96) +
+        ' · MC ' + formatCompact(Number(token.a), { usd: true }) +
+        ' · price ' + formatPrice(token.y[1]) +
+        ' · liquidity ' + formatCompact(Number(token.y[2]), { usd: true })] : []),
     '**ATH:** ' + (!config.athChannelId ? 'Notifications off' :
       pair?._athPoolConsensus?.discordant ? 'Blocked · conflicting prices across liquid DEX pools' :
       mc == null ? 'No live market cap' :
