@@ -1,20 +1,19 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { verifySolanaAthPrice, ATH_INDEPENDENT_PRICE_MAX_DEVIATION } from '../src/ath-price.js';
+import { verifyDexAthQuote, ATH_REQUOTE_MAX_DEVIATION } from '../src/ath-price.js';
 import { updateObservedHighs } from '../src/tracker.js';
 
 const ADDRESS='8wgwVYMZarRJrhLhhefXTmRFeZ6FmDv8oGJ477WLpump';
-const ATH='623456789012345678',STORE='423456789012345678',MSG='523456789012345678';
+const ATH='623456789012345678', STORE='423456789012345678', MSG='523456789012345678';
 const token=()=>({chain:'solana',address:ADDRESS,symbol:'STOW',h:185000,a:185000,b:185000});
 const pair=(mc=257970,price=.000258)=>({
-  chainId:'solana',pairAddress:'STOW-live-main-pool',baseToken:{address:ADDRESS,symbol:'STOW'},
+  chainId:'solana',pairAddress:'STOW-live-main-pool',
+  baseToken:{address:ADDRESS,symbol:'STOW'},
   priceUsd:String(price),marketCap:mc,liquidity:{usd:25000},
+  url:'https://dexscreener.com/solana/demo',
 });
-const priceResponse=(price,{cap=null}={})=>({
-  ok:true,status:200,json:async()=>({data:{attributes:{
-    token_prices:{[ADDRESS]:String(price)},
-    market_cap_usd:{[ADDRESS]:cap},
-  }}}),
+const dexResponse=(p,{status=200}={})=>({
+  ok:status===200,status,json:async()=>({schemaVersion:'1.0.0',pairs:p==null?[]:[p]}),
 });
 const at=m=>({now:()=>new Date(Date.UTC(2026,11,2,10,m,0))});
 function fixture(){
@@ -31,101 +30,125 @@ function fixture(){
  return {t,store,client,messages};
 }
 
-test('independent verifier reads the free GeckoTerminal Solana token-price endpoint',async()=>{
- let seenUrl='',seenAccept='';
- const res=await verifySolanaAthPrice(token(),pair(185000,.000185),async (url,opts)=>{
-   seenUrl=url;seenAccept=opts.headers.Accept;
-   return priceResponse(.000184);
+test('verification uses only DEX Screener and re-queries the exact pool',async()=>{
+ let seenUrl='';
+ const original=pair(200000,.0002);
+ const result=await verifyDexAthQuote(token(),original,async(url,opts)=>{
+   seenUrl=url;
+   assert.equal(opts.headers.Accept,'application/json');
+   return dexResponse(pair(199000,.000199));
  });
- assert.equal(res.verified,true);
- assert.match(seenUrl,/api\.geckoterminal\.com\/api\/v2\/simple\/networks\/solana\/token_price\//);
- assert.match(seenUrl,/include_market_cap=true/);
- assert.match(seenUrl,/mcap_fdv_fallback=false/);
- assert.match(seenAccept,/application\/json/);
- assert.ok(ATH_INDEPENDENT_PRICE_MAX_DEVIATION>0);
+ assert.equal(result.verified,true);
+ assert.equal(result.source,'DEX Screener pair-specific recheck');
+ assert.match(seenUrl,/^https:\/\/api\.dexscreener\.com\/latest\/dex\/pairs\/solana\/STOW-live-main-pool$/);
+ assert.ok(ATH_REQUOTE_MAX_DEVIATION < 0.1);
+ assert.equal(result.marketCap,199000);
+ assert.equal(result.price,.000199);
 });
 
-test('STOW Dex $257.97K at $0.000258 is rejected when independent price is $0.000185',async()=>{
- const res=await verifySolanaAthPrice(token(),pair(),async()=>priceResponse(.000185));
- assert.equal(res.verified,false);
- assert.match(res.reason,/price differs/i);
- assert.ok(res.deviation>0.30);
- assert.equal(res.externalPrice,.000185);
+test('STOW $257.97K is rejected when fresh DEX price returns to $0.00018',async()=>{
+ const result=await verifyDexAthQuote(token(),pair(),
+    async()=>dexResponse(pair(179800,.0001798)));
+ assert.equal(result.verified,false);
+ assert.match(result.reason,/fresh DEX price/i);
+ assert.ok(result.priceDeviation > 0.30);
+ assert.equal(result.candidateCap,257970);
+ assert.equal(result.marketCap,179800);
 });
 
-test('verified independent market cap rejects a wrong DEX market cap even with matching prices',async()=>{
- const res=await verifySolanaAthPrice(token(),pair(),async()=>priceResponse(.000258,{cap:172000}));
- assert.equal(res.verified,false);
- assert.match(res.reason,/market cap differs/i);
+test('wrong token, wrong pool, and missing pair response are never treated as verified',async()=>{
+ for(const returned of [
+   {...pair(),pairAddress:'unexpected-pool'},
+   {...pair(),baseToken:{address:'So11111111111111111111111111111111111111112',symbol:'SOL'}},
+   {...pair(),chainId:'ethereum'},
+   null,
+ ]){
+   const result=await verifyDexAthQuote(token(),pair(),async()=>dexResponse(returned));
+   assert.equal(result.verified,false);
+   assert.match(result.reason,/identity/i);
+ }
 });
 
-test('a missing independent market cap does not substitute FDV; agreeing independent price is accepted',async()=>{
- const res=await verifySolanaAthPrice(token(),pair(),async()=>priceResponse(.000253,{cap:null}));
- assert.equal(res.verified,true);
+test('price change and market-cap change must each agree within eight percent',async()=>{
+ for(const fresh of [
+   pair(257970,.00030),    // price changed with no corresponding cap update
+   pair(300000,.000258),   // cap changed with no price update
+   pair(257970,.00024),    // price moved >8%
+ ]){
+   const result=await verifyDexAthQuote(token(),pair(),async()=>dexResponse(fresh));
+   assert.equal(result.verified,false);
+ }
+ const tolerable=await verifyDexAthQuote(token(),pair(),
+   async()=>dexResponse(pair(255000,.000255)));
+ assert.equal(tolerable.verified,true);
 });
 
-test('failed, missing and malformed GeckoTerminal data block Solana ATH verification',async()=>{
+test('failed, malformed and missing DEX pair rechecks fail closed',async()=>{
  for(const fetcher of [
    async()=>({ok:false,status:429}),
-   async()=>({ok:true,json:async()=>({data:{attributes:{token_prices:{}}}})}),
+   async()=>({ok:true,json:async()=>({pairs:'invalid'})}),
    async()=>{throw Error('timeout')},
-   async()=>({ok:true,json:async()=>({data:{attributes:{token_prices:{[ADDRESS]:'invalid'}}}})}),
+   async()=>dexResponse({...pair(),priceUsd:'oops'}),
+   async()=>dexResponse({...pair(),marketCap:null}),
  ]){
-   const res=await verifySolanaAthPrice(token(),pair(),fetcher);
-   assert.equal(res.verified,false);
+   const result=await verifyDexAthQuote(token(),pair(),fetcher);
+   assert.equal(result.verified,false);
  }
 });
 
-test('the bot still records ETH highs under existing DEX-only safeguards',async()=>{
- const res=await verifySolanaAthPrice({...token(),chain:'ethereum',address:'0x'+'1'.repeat(40)},
-   pair(),async()=>{throw Error('should not fetch')});
- assert.equal(res.verified,true);
-});
-
-test('STOW repeated $257.97K readings never alert or overwrite $185K when independent feed disagrees',async()=>{
- const f=fixture();
- let verifications=0;
- const fetcher=async ()=>{
-   verifications++;
-   return priceResponse(.000185);
- };
+test('repeated STOW $257.97K from token endpoint never posts if fresh DEX pair quote contradicts it',async()=>{
+ const f=fixture();let checks=0;
  const original=console.warn;console.warn=()=>{};
  try{
-   for(const minute of [50,51,52]){
-     const result=await updateObservedHighs(f.client,f.store,[{token:f.t,pair:pair()}],
-       {...at(minute),priceFetcher:fetcher});
-     assert.equal(result.alerts,0);
-     assert.equal(f.messages.length,0);
-     assert.equal(f.t.h,185000);
-     assert.equal(f.t.a,185000);
-     assert.equal(f.t.b,185000);
-   }
-   assert.equal(verifications,1); // no extra API requests until the candidate matures
-   assert.equal(f.t.q,undefined);
+  for(const minute of [50,51,52]){
+   const result=await updateObservedHighs(f.client,f.store,[{token:f.t,pair:pair()}],
+      {...at(minute),priceFetcher:async()=>{checks++;return dexResponse(pair(179800,.0001798))}});
+   assert.equal(result.alerts,0);
+   assert.equal(f.messages.length,0);
+   assert.equal(f.t.h,185000);
+   assert.equal(f.t.a,185000);
+  }
+  assert.equal(checks,1);
+  assert.equal(f.t.q,undefined);
  }finally{console.warn=original;}
 });
 
-test('verified STOW ATH still posts when a separate price feed agrees after 3 readings',async()=>{
- const f=fixture();
- const fetcher=async()=>priceResponse(.000253);
- for(const minute of [50,51,52]){
-   await updateObservedHighs(f.client,f.store,[{token:f.t,pair:pair()}],
-     {...at(minute),priceFetcher:fetcher});
- }
- assert.equal(f.messages.length,1);
- assert.match(f.messages[0].embeds[0].description,/\$257\.97K/);
- assert.match(f.messages[0].embeds[0].description,/\$185\.00K/);
- assert.equal(f.t.h,257970);
+test('a confirmed legitimate STOW high uses the FRESH price and cap, not the candidate values',async()=>{
+ const f=fixture();const original=console.info;console.info=()=>{};
+ try{
+  for(const minute of [50,51,52]){
+   await updateObservedHighs(f.client,f.store,[{token:f.t,pair:pair(200000,.00020)}],
+      {...at(minute),priceFetcher:async()=>dexResponse(pair(196000,.000196))});
+  }
+  assert.equal(f.messages.length,1);
+  assert.equal(f.t.h,196000);
+  assert.equal(f.t.a,196000);
+  assert.match(f.messages[0].embeds[0].description,/\$196\.00K/);
+  assert.match(f.messages[0].embeds[0].description,/\$185\.00K/);
+  assert.match(f.messages[0].embeds[0].description,/0\.000196/);
+ }finally{console.info=original;}
 });
 
-test('an external 429 blocks the ATH rather than silently falling back to an unverified DEX quote',async()=>{
+test('fresh quote below 5 percent gain does not notify even when candidate is 8 percent higher',async()=>{
  const f=fixture();
- const original=console.warn;console.warn=()=>{};
+ for(const minute of [50,51,52]){
+  await updateObservedHighs(f.client,f.store,[{token:f.t,pair:pair(199800,.0001998)}],
+    {...at(minute),priceFetcher:async()=>dexResponse(pair(192000,.000192))});
+ }
+ assert.equal(f.messages.length,0);
+ assert.equal(f.t.h,192000); // Confirmed, but only a +3.78% gain over manual ATH.
+ assert.equal(f.t.a,185000);
+});
+
+test('same provider pair recheck fails closed on HTTP 429 and preserves the stored ATH',async()=>{
+ const f=fixture();
+ const orig=console.warn;console.warn=()=>{};
  try{
-  for(const minute of [50,51,52])
+  for(const minute of [50,51,52]){
    await updateObservedHighs(f.client,f.store,[{token:f.t,pair:pair()}],
-    {...at(minute),priceFetcher:async()=>({ok:false,status:429})});
+     {...at(minute),priceFetcher:async()=>({ok:false,status:429})});
+  }
   assert.equal(f.messages.length,0);
   assert.equal(f.t.h,185000);
- }finally{console.warn=original;}
+ }finally{console.warn=orig;}
 });
