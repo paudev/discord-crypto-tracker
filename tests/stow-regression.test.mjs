@@ -280,10 +280,9 @@ test('confirmed ATH records exact DEX source pool, market cap, price and liquidi
  assert.equal(fx.messages.length,1);
  assert.match(fx.messages[0].body.embeds[0].description,/\$202\.00K/);
  assert.match(fx.messages[0].body.embeds[0].description,/0\.000202/);
- assert.deepEqual(tracked.y,[
-   Math.floor(Date.UTC(2026,11,2,6,39)/1000),
-   'primary-pumpswap',202000,.000202,29000
- ]);
+ assert.deepEqual(tracked.y,['primary-pumpswap',.000202,29000]);
+ assert.equal(tracked.a,202000);
+ assert.equal(tracked.t,Math.floor(Date.UTC(2026,11,2,6,39)/1000));
  const diag=buildAlertDiagnostics(tracked,primary,fx.store.config,
    new Date(Date.UTC(2026,11,2,6,40)));
  assert.match(diag,/Last ATH source/);
@@ -293,7 +292,7 @@ test('confirmed ATH records exact DEX source pool, market cap, price and liquidi
 
 test('a manual ATH rebaseline does not resurrect an old alert-source audit during refresh merge',async()=>{
  const fx=f();
- fx.token.y=[1796215200,'old-pool',257970,.000258,10000];
+ fx.token.y=['old-pool',.000258,10000];
  fx.token.h=257970; fx.token.a=257970;
  const remote={...fx.store.config,tokens:[{
    ...fx.token,h:185000,a:185000,y:undefined,z:1796217400000,t:1796217400,
