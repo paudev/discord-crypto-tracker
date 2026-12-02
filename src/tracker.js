@@ -557,47 +557,57 @@ export async function updateObservedHighs(client, store, entries, { now, persist
       token.a = previous;
       changed = true;
     }
-    // Keep the 5% ATH threshold. Do not trust a single DEX sample for a
-    // PUBLIC high alert: require three distinct minute-scale readings from
-    // the same pool, each still above the previous notified high. This
-    // rejects short lived false readings like the STOW alerts.
+    // The minimum alert GAIN stays at 5%. Verify a market-cap HIGH itself
+    // over three consecutive minute-scale observations from the same DEX pool
+    // before ever recording it in ATH history or publishing it. This also
+    // prevents a false reading during cooldown from contaminating token.h.
     const manual = Number(token.b);
     const manualHigh = Number.isFinite(manual) && manual > 0 ? manual : 0;
     const baseline = Math.max(Number(token.a) || previous, manualHigh);
     const alertedAt = Number(token.t) || 0;
     const cooldownEnded = !alertedAt ||
       clock.getTime() - alertedAt * 1000 >= ATH_ALERT_COOLDOWN_MS;
-    const candidateEligible = Boolean(channelId) && !token.am &&
-      cooldownEnded && marketCap > Math.max(previous, manualHigh) &&
-      marketCap > baseline &&
-      ((marketCap / baseline - 1) * 100 + 1e-9) >= minimumPct;
-    if (candidateEligible) {
-      const ts = Math.floor(clock.getTime() / 1000);
+    if (marketCap <= previous) {
+      if (token.q) { delete token.q; changed = true; }
+      continue;
+    }
+    if (channelId) {
+      // A source without an identifiable pool and positive price is not
+      // verifiable, even when DEX Screener returns a market-cap number.
       const key = poolKey(pair);
+      const price = Number(pair?.priceUsd);
+      if (!key || !Number.isFinite(price) || price <= 0) {
+        if (token.q) { delete token.q; changed = true; }
+        continue;
+      }
+      const ts = Math.floor(clock.getTime() / 1000);
       const pending = Array.isArray(token.q) ? token.q : null;
-      const elapsed = ts - (Number(pending?.[4]) || Number(pending?.[0]) || 0);
+      const lastAt = Number(pending?.[4]) || Number(pending?.[0]) || 0;
+      const elapsed = ts - lastAt;
       const firstCap = Number(pending?.[2]) || 0;
-      const samePool = Boolean(key && pending?.[1] === key);
-      const stable = firstCap > 0 && marketCap >= firstCap * 0.90;
-      const consecutive = pending && samePool && stable &&
-        elapsed >= 30 && elapsed <= 150 &&
-        ts - Number(pending[0]) <= 360;
+      // A sustained high must remain near the first observed high; a single
+      // wick or a fluctuating bad DEX value restarts verification.
+      const stable = firstCap > 0 &&
+        marketCap >= firstCap * 0.90 && marketCap <= firstCap * 1.10;
+      const consecutive = Boolean(pending && pending[1] === key && stable &&
+        elapsed >= 30 && elapsed <= 150 && ts - Number(pending[0]) <= 360);
       const checks = consecutive ? (Number(pending[3]) || 1) + 1 : 1;
       if (checks < 3) {
         token.q = consecutive
           ? [pending[0], key, firstCap, checks, ts]
           : [ts, key, marketCap, 1, ts];
         changed = true;
-        continue; // Never commit an unconfirmed high to persistent ATH history.
+        continue; // A pending sample never changes token.h or posts.
       }
       delete token.q;
       changed = true;
     } else if (token.q) {
-      delete token.q; // Reversal, cooldown, mute, or missing window breaks confirmation.
+      delete token.q;
       changed = true;
     }
-    if (marketCap <= previous) continue;
-    const eligible = candidateEligible;
+    const eligible = Boolean(channelId) && cooldownEnded &&
+      marketCap > Math.max(previous, manualHigh) && marketCap > baseline &&
+      ((marketCap / baseline - 1) * 100 + 1e-9) >= minimumPct;
     token.h = marketCap;
     changed = true;
     if (!eligible) continue;
@@ -1040,7 +1050,7 @@ export function buildAlertDiagnostics(token, pair, config, clock = new Date(), l
         (criticalCooldown ? ' · critical cooldown' : '') +
         (earlyCooldown ? ' · early-warning cooldown' : '') +
         (before[5] ? ' · confirmation pending' : '')),
-    '**ATH:** ' + (!config.athChannelId ? 'Notifications off' : token.am ? 'Muted for this token' :
+    '**ATH:** ' + (!config.athChannelId ? 'Notifications off' :
       mc == null ? 'No live market cap' :
       'MC ' + formatCompact(mc, {usd:true}) + ' · recorded high ' +
         formatCompact(athBase, {usd:true}) +
