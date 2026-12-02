@@ -2,23 +2,10 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { fetchTokenPair, fetchAllPairs } from '../src/dexscreener.js';
 import { updateObservedHighs as coreUpdateObservedHighs, updateRugWatch, updateLargeSelloffs,
-  saveRefreshState, createStorageEmbed } from '../src/tracker.js';
+  saveRefreshState, createStorageEmbed, buildAlertDiagnostics } from '../src/tracker.js';
 
 
-function updateObservedHighs(client, store, entries, options = {}) {
-  // Standard ATH tests re-quote the exact DEX pair. Separate tests exercise
-  // price mismatches, wrong pool identifiers and recheck outages.
-  const priceFetcher = options.priceFetcher || (async () => ({
-    ok: true, json: async () => ({
-      pairs: [{
-        ...entries[0].pair,
-        chainId: entries[0].token.chain,
-        baseToken: { ...entries[0].pair.baseToken, address: entries[0].token.address },
-      }],
-    }),
-  }));
-  return coreUpdateObservedHighs(client, store, entries, { ...options, priceFetcher });
-}
+const updateObservedHighs = coreUpdateObservedHighs;
 
 const ADDRESS = '8wgwVYMZarRJrhLhhefXTmRFeZ6FmDv8oGJ477WLpump';
 const STORE='423456789012345678', MSG='523456789012345678';
@@ -227,4 +214,96 @@ test('a similarly priced liquid second pool agrees with the selected ATH price',
  const selected=await fetchTokenPair(tracked,
    async()=>({ok:true,json:async()=>[primary,corroborating]}));
  assert.deepEqual(selected._athPoolConsensus,{peers:1,discordant:false});
+});
+
+
+test('STOW ATH uses active primary pool from FIRST response, not its old pinned $257K pool',async()=>{
+ const tracked={chain:'solana',address:ADDRESS,symbol:'STOW',p:'old-thin-pool',
+   h:185000,a:185000,b:185000};
+ const fxt=f({token:tracked});
+ const old=market({pool:'old-thin-pool',mc:257970,price:.000258,liq:320});
+ const active=market({pool:'primary-pumpswap',mc:179800,price:.0001798,liq:29000});
+ let apiCalls=0;
+ const marketFetcher=async(url)=>{
+   apiCalls++;
+   assert.match(url,/api\.dexscreener\.com\/token-pairs\/v1\/solana\//);
+   return {ok:true,json:async()=>[old,active]};
+ };
+ for(const minute of [37,38,39]){
+   const response=await fetchAllPairs([tracked],marketFetcher);
+   assert.equal(response[0].pair.pairAddress,'old-thin-pool');
+   assert.equal(response[0].athPair.pairAddress,'primary-pumpswap');
+   assert.equal(response[0].athPair.marketCap,179800);
+   const result=await updateObservedHighs(fxt.client,fxt.store,response,clock(minute));
+   assert.equal(result.alerts,0);
+ }
+ assert.equal(apiCalls,3,'exactly one market fetch per minute — no ATH re-query');
+ assert.equal(fxt.messages.length,0);
+ assert.equal(tracked.h,185000);
+ assert.equal(tracked.a,185000);
+ assert.equal(tracked.q,undefined);
+});
+
+test('ATH pool choice shares one batched DEX request with two tracked tokens',async()=>{
+ const otherAddress='So11111111111111111111111111111111111111112';
+ const t1={chain:'solana',address:ADDRESS,p:'old-thin-pool'};
+ const t2={chain:'solana',address:otherAddress};
+ const old=market({pool:'old-thin-pool',mc:257970,price:.000258,liq:400});
+ const primary=market({pool:'new-active-pool',mc:185000,price:.000185,liq:30000});
+ const unrelated={...market({pool:'other-mint',mc:70000,liq:6000}),
+   baseToken:{address:otherAddress,symbol:'OTHER'}};
+ let requests=0;
+ const response=await fetchAllPairs([t1,t2],async(url)=>{
+   requests++;assert.match(url,/api\.dexscreener\.com\/tokens\/v1\/solana\//);
+   return {ok:true,json:async()=>[old,primary,unrelated]};
+ });
+ assert.equal(requests,1);
+ assert.equal(response[0].pair.pairAddress,'old-thin-pool');
+ assert.equal(response[0].athPair.pairAddress,'new-active-pool');
+ assert.equal(response[1].athPair.pairAddress,'other-mint');
+});
+
+test('confirmed ATH records exact DEX source pool, market cap, price and liquidity for later diagnostics',async()=>{
+ const tracked={chain:'solana',address:ADDRESS,symbol:'STOW',p:'old-thin-pool',
+   h:185000,a:185000,b:185000};
+ const fx=f({token:tracked});
+ const old=market({pool:'old-thin-pool',mc:195000,price:.000195,liq:300});
+ const primary=market({pool:'primary-pumpswap',mc:202000,price:.000202,liq:29000});
+ const originalInfo=console.info; console.info=()=>{};
+ try{
+  for(const minute of [37,38,39]){
+   const entries=await fetchAllPairs([tracked],
+     async()=>({ok:true,json:async()=>[old,primary]}));
+   await updateObservedHighs(fx.client,fx.store,entries,clock(minute));
+  }
+ }finally{console.info=originalInfo;}
+ assert.equal(fx.messages.length,1);
+ assert.match(fx.messages[0].body.embeds[0].description,/\$202\.00K/);
+ assert.match(fx.messages[0].body.embeds[0].description,/0\.000202/);
+ assert.deepEqual(tracked.y,['primary-pumpswap',.000202,29000]);
+ assert.equal(tracked.a,202000);
+ assert.equal(tracked.t,Math.floor(Date.UTC(2026,11,2,6,39)/1000));
+ const diag=buildAlertDiagnostics(tracked,primary,fx.store.config,
+   new Date(Date.UTC(2026,11,2,6,40)));
+ assert.match(diag,/Last ATH source/);
+ assert.match(diag,/primary-pumpswap/);
+ assert.match(diag,/\$202\.00K/);
+});
+
+test('a manual ATH rebaseline does not resurrect an old alert-source audit during refresh merge',async()=>{
+ const fx=f();
+ fx.token.y=['old-pool',.000258,10000];
+ fx.token.h=257970; fx.token.a=257970;
+ const remote={...fx.store.config,tokens:[{
+   ...fx.token,h:185000,a:185000,y:undefined,z:1796217400000,t:1796217400,
+ }]};
+ fx.client.request=async(path,opts={})=>{
+  if(path==='/channels/'+STORE+'/messages/'+MSG && !opts.method)
+    return {embeds:[createStorageEmbed(remote)]};
+  if(path==='/channels/'+STORE+'/messages/'+MSG && opts.method==='PATCH')return {id:MSG};
+  throw Error('Unexpected '+path);
+ };
+ await saveRefreshState(fx.client,fx.store);
+ assert.equal(fx.store.config.tokens[0].y,undefined);
+ assert.equal(fx.store.config.tokens[0].h,185000);
 });

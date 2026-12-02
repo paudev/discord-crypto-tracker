@@ -61,16 +61,29 @@ export function withAthPoolConsensus(selected, pairs, token) {
   return { ...selected, _athPoolConsensus: { peers: peers.length, discordant } };
 }
 
-export async function fetchTokenPair(token, fetcher = globalThis.fetch) {
+async function fetchTokenPools(token, fetcher) {
   const { chain, address } = normalizeToken(token.chain, token.address);
   const url = `${DEX_API}/token-pairs/v1/${chain}/${encodeURIComponent(address)}`;
   const response = await fetcher(url, { headers: { Accept: 'application/json' }, signal: AbortSignal.timeout(11000) });
   if (!response.ok) throw new Error(`DEX Screener returned HTTP ${response.status}`);
   const pairs = await response.json();
-  // Preserve the tracked pool on the single-token endpoint too. Without this,
-  // a one-token watchlist silently switches to the most liquid pool on every
-  // refresh, while multi-token watchlists correctly retain their pool.
-  return withAthPoolConsensus(selectBestPair(pairs, { chain, address, p: token.p, r: token.r }), pairs, { chain, address });
+  if (!Array.isArray(pairs)) throw new Error('DEX Screener returned invalid token data');
+  return { chain, address, pairs };
+}
+
+export function selectAthPair(pairs, token) {
+  // ATH must represent the current primary market, NOT a previously pinned
+  // liquidity pool that may have become thin or inactive. Use the very same
+  // DEX response already fetched for the dashboard; no extra network call.
+  const primary = selectBestPair(pairs, { chain: token.chain, address: token.address });
+  return withAthPoolConsensus(primary, pairs, token);
+}
+
+export async function fetchTokenPair(token, fetcher = globalThis.fetch) {
+  const { chain, address, pairs } = await fetchTokenPools(token, fetcher);
+  // Keep legacy pinned selection for dashboard, rug history and selloff checks.
+  return withAthPoolConsensus(
+    selectBestPair(pairs, { chain, address, p: token.p, r: token.r }), pairs, { chain, address });
 }
 
 export async function fetchAllPairs(tokens, fetcher = globalThis.fetch) {
@@ -88,7 +101,14 @@ export async function fetchAllPairs(tokens, fetcher = globalThis.fetch) {
     try {
       if (items.length === 1) {
         const { token, index } = items[0];
-        results[index] = { token, pair: await fetchTokenPair(token, fetcher) };
+        const { chain: tokenChain, address, pairs } = await fetchTokenPools(token, fetcher);
+        results[index] = {
+          token,
+          pair: withAthPoolConsensus(selectBestPair(pairs,
+            { chain: tokenChain, address, p: token.p, r: token.r }),
+            pairs, { chain: tokenChain, address }),
+          athPair: selectAthPair(pairs, { chain: tokenChain, address }),
+        };
         return;
       }
       const addresses = items.map(({ token }) => normalizeToken(token.chain, token.address).address);
@@ -100,7 +120,9 @@ export async function fetchAllPairs(tokens, fetcher = globalThis.fetch) {
       const pairs = await response.json();
       if (!Array.isArray(pairs)) throw new Error('DEX Screener returned invalid token data');
       for (const { token, index } of items) results[index] = {
-        token, pair: withAthPoolConsensus(selectBestPair(pairs, token), pairs, token),
+        token,
+        pair: withAthPoolConsensus(selectBestPair(pairs, token), pairs, token),
+        athPair: selectAthPair(pairs, token),
       };
     } catch (error) {
       for (const { token, index } of items) results[index] = { token, pair: null, error: error.message };

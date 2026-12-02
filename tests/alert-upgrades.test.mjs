@@ -9,20 +9,7 @@ import {
 import { executeTrackerCommand } from '../src/commands.js';
 
 
-function updateObservedHighs(client, store, entries, options = {}) {
-  // Standard ATH tests re-quote the exact DEX pair. Separate tests exercise
-  // price mismatches, wrong pool identifiers and recheck outages.
-  const priceFetcher = options.priceFetcher || (async () => ({
-    ok: true, json: async () => ({
-      pairs: [{
-        ...entries[0].pair,
-        chainId: entries[0].token.chain,
-        baseToken: { ...entries[0].pair.baseToken, address: entries[0].token.address },
-      }],
-    }),
-  }));
-  return coreUpdateObservedHighs(client, store, entries, { ...options, priceFetcher });
-}
+const updateObservedHighs = coreUpdateObservedHighs;
 
 const SOL='So11111111111111111111111111111111111111112';
 const STORE='423456789012345678', MSG='523456789012345678';
@@ -234,7 +221,8 @@ test('serialized diagnostics, pinned pool and warning history fit private embed 
    tokens:Array.from({length:25},(_,i)=>({chain:'solana',address:SOL.slice(0,-1)+chars[i],
      symbol:'TOK'+i,p:'pool-'+i,d:[1795824000,0,0],
      r:['pool-'+i,12000,0.0001,1795823940,0,1795823999,1795824010],
-     h:120000,a:120000,b:130000,q:[1795824000,'pool-'+i,120000,2,1795824060],s:1795824020,t:1795824030}))};
+     h:120000,a:120000,b:130000,q:[1795824000,'pool-'+i,120000,2,1795824060],
+     y:['pool-'+i,0.0001,12000],s:1795824020,t:1795824030}))};
  const embed=createStorageEmbed(cfg);
  assert.ok(embed.description.length<=4096);
  assert.deepEqual(parseConfig({embeds:[embed]}),cfg);
@@ -289,7 +277,9 @@ test('high-entropy maximum 25-token alert history fits Discord storage after upg
        1760000000+Math.floor(rnd()*9e7),1760000000+Math.floor(rnd()*9e7)],
      h:Math.floor(rnd()*1e8),a:Math.floor(rnd()*1e8),
      b:Math.floor(rnd()*1e8),t:1760000000+Math.floor(rnd()*9e7),
-     s:1760000000+Math.floor(rnd()*9e7),q:[1760000000+Math.floor(rnd()*9e7),pool,Math.floor(rnd()*1e8),2,1760000000+Math.floor(rnd()*9e7)]};
+     s:1760000000+Math.floor(rnd()*9e7),
+     y:[pool,Number(rnd().toPrecision(9)),Math.floor(rnd()*1e6)],
+     q:[1760000000+Math.floor(rnd()*9e7),pool,Math.floor(rnd()*1e8),2,1760000000+Math.floor(rnd()*9e7)]};
  });
  const cfg={version:1,dashboardChannelId:DASH,athChannelId:ATH,
    rugChannelId:RUG,selloffChannelId:SELL,cv:8,tokens};
