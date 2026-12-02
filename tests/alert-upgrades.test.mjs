@@ -112,15 +112,17 @@ test('critical rug detection takes precedence over early warning and keeps 6h cr
  assert.match(f.messages[0].embed.title,/Suspected rug/);
 });
 
-test('ATH ignores a single extreme market-cap spike, confirms on next valid reading',async()=>{
+test('ATH ignores an unconfirmed extreme spike, posts after three stable readings',async()=>{
  const f=fixture({rug:false,ath:true,t:{...token(),h:30000,a:30000}});
  await updateObservedHighs(f.client,f.store,entries(f,pair({mc:180000})),date(0));
  assert.equal(f.messages.length,0);
  assert.equal(f.item.h,30000);
  assert.ok(Array.isArray(f.item.q));
  await updateObservedHighs(f.client,f.store,entries(f,pair({mc:170000})),date(1));
+ assert.equal(f.messages.length,0);
+ await updateObservedHighs(f.client,f.store,entries(f,pair({mc:169000})),date(2));
  assert.equal(f.messages.length,1);
- assert.equal(f.item.h,170000);
+ assert.equal(f.item.h,169000);
  assert.equal(f.item.q,undefined);
 });
 
@@ -216,7 +218,7 @@ test('serialized diagnostics, pinned pool and warning history fit private embed 
    tokens:Array.from({length:25},(_,i)=>({chain:'solana',address:SOL.slice(0,-1)+chars[i],
      symbol:'TOK'+i,p:'pool-'+i,d:[1795824000,0,0],
      r:['pool-'+i,12000,0.0001,1795823940,0,1795823999,1795824010],
-     h:120000,a:120000,b:130000,q:[1795824000,'pool-'+i],s:1795824020,t:1795824030}))};
+     h:120000,a:120000,b:130000,q:[1795824000,'pool-'+i,120000,2,1795824060],s:1795824020,t:1795824030}))};
  const embed=createStorageEmbed(cfg);
  assert.ok(embed.description.length<=4096);
  assert.deepEqual(parseConfig({embeds:[embed]}),cfg);
@@ -271,7 +273,7 @@ test('high-entropy maximum 25-token alert history fits Discord storage after upg
        1760000000+Math.floor(rnd()*9e7),1760000000+Math.floor(rnd()*9e7)],
      h:Math.floor(rnd()*1e8),a:Math.floor(rnd()*1e8),
      b:Math.floor(rnd()*1e8),t:1760000000+Math.floor(rnd()*9e7),
-     s:1760000000+Math.floor(rnd()*9e7),q:[1760000000+Math.floor(rnd()*9e7),pool]};
+     s:1760000000+Math.floor(rnd()*9e7),q:[1760000000+Math.floor(rnd()*9e7),pool,Math.floor(rnd()*1e8),2,1760000000+Math.floor(rnd()*9e7)]};
  });
  const cfg={version:1,dashboardChannelId:DASH,athChannelId:ATH,
    rugChannelId:RUG,selloffChannelId:SELL,cv:8,tokens};

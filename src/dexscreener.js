@@ -40,6 +40,27 @@ export function selectBestPair(pairs, token) {
     Number(b.liquidity?.usd || 0) - Number(a.liquidity?.usd || 0))[0] ?? null;
 }
 
+
+// Cross-check candidate ATH prices against other reasonably liquid pools
+// returned by the SAME DEX Screener request. A persistently mispriced
+// individual pool should not establish a public "new high" if the other
+// trading pools disagree. One-pool tokens fall back to temporal confirmation.
+export function withAthPoolConsensus(selected, pairs, token) {
+  if (!selected || !Array.isArray(pairs)) return selected;
+  const price = Number(selected.priceUsd), selectedLiquidity = Number(selected.liquidity?.usd);
+  if (!Number.isFinite(price) || price <= 0) return selected;
+  const comparableFloor = Number.isFinite(selectedLiquidity) && selectedLiquidity > 0
+    ? Math.max(1000, Math.min(5000, selectedLiquidity * 0.25)) : 5000;
+  const peers = pairs.filter(p => p && p !== selected && p.pairAddress !== selected.pairAddress &&
+    p.chainId === token.chain &&
+    matchAddress(p.baseToken?.address, token.address, token.chain) &&
+    Number.isFinite(Number(p.priceUsd)) && Number(p.priceUsd) > 0 &&
+    Number.isFinite(Number(p.liquidity?.usd)) &&
+    Number(p.liquidity.usd) >= comparableFloor);
+  const discordant = peers.some(p => Math.abs(Number(p.priceUsd) / price - 1) > 0.20);
+  return { ...selected, _athPoolConsensus: { peers: peers.length, discordant } };
+}
+
 export async function fetchTokenPair(token, fetcher = globalThis.fetch) {
   const { chain, address } = normalizeToken(token.chain, token.address);
   const url = `${DEX_API}/token-pairs/v1/${chain}/${encodeURIComponent(address)}`;
@@ -49,7 +70,7 @@ export async function fetchTokenPair(token, fetcher = globalThis.fetch) {
   // Preserve the tracked pool on the single-token endpoint too. Without this,
   // a one-token watchlist silently switches to the most liquid pool on every
   // refresh, while multi-token watchlists correctly retain their pool.
-  return selectBestPair(pairs, { chain, address, p: token.p, r: token.r });
+  return withAthPoolConsensus(selectBestPair(pairs, { chain, address, p: token.p, r: token.r }), pairs, { chain, address });
 }
 
 export async function fetchAllPairs(tokens, fetcher = globalThis.fetch) {
@@ -78,7 +99,9 @@ export async function fetchAllPairs(tokens, fetcher = globalThis.fetch) {
       if (!response.ok) throw new Error('DEX Screener returned HTTP ' + response.status);
       const pairs = await response.json();
       if (!Array.isArray(pairs)) throw new Error('DEX Screener returned invalid token data');
-      for (const { token, index } of items) results[index] = { token, pair: selectBestPair(pairs, token) };
+      for (const { token, index } of items) results[index] = {
+        token, pair: withAthPoolConsensus(selectBestPair(pairs, token), pairs, token),
+      };
     } catch (error) {
       for (const { token, index } of items) results[index] = { token, pair: null, error: error.message };
     }

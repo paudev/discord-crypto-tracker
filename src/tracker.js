@@ -86,7 +86,9 @@ export function serializeConfig(config) {
       let mask = 0;
       if (item.r?.[0] && item.p === item.r[0]) { delete item.p; mask |= 1; }
       if (item.r?.[0] && item.q?.[1] === item.r[0]) {
-        item.q = [item.q[0]]; mask |= 2;
+        // Only deduplicate the pool key. Preserve the remaining verification
+        // fields (first cap, consecutive check count, most recent timestamp).
+        item.q = [item.q[0], 0, ...item.q.slice(2)]; mask |= 2;
       }
       if (mask) item._c = mask;
       return item;
@@ -545,6 +547,13 @@ export async function updateObservedHighs(client, store, entries, { now, persist
       if (token.q) { delete token.q; changed = true; }
       continue; // A missing MC also breaks ATH spike confirmation.
     }
+    // DEX Screener can report a different price on another liquid pool.
+    // Repeating one misleading quote is not enough when independent pools
+    // in the same DEX response materially disagree.
+    if (pair?._athPoolConsensus?.discordant) {
+      if (token.q) { delete token.q; changed = true; }
+      continue;
+    }
     const previous = Number(token.h);
     if (!Number.isFinite(previous) || previous <= 0) {
       token.h = marketCap;
@@ -557,19 +566,47 @@ export async function updateObservedHighs(client, store, entries, { now, persist
       token.a = previous;
       changed = true;
     }
-    // Exceptionally large one-minute jumps can reflect bad data from a DEX
-    // pool. Require another consecutive reading before recording/announcing
-    // an increase of >150% and at least $10k.
-    const isSpike = marketCap > previous * 2.5 && marketCap - previous > 10_000;
-    if (isSpike) {
-      const ts = Math.floor(clock.getTime() / 1000);
+    // The minimum alert GAIN stays at 5%. Verify a market-cap HIGH itself
+    // over three consecutive minute-scale observations from the same DEX pool
+    // before ever recording it in ATH history or publishing it. This also
+    // prevents a false reading during cooldown from contaminating token.h.
+    const manual = Number(token.b);
+    const manualHigh = Number.isFinite(manual) && manual > 0 ? manual : 0;
+    const baseline = Math.max(Number(token.a) || previous, manualHigh);
+    const alertedAt = Number(token.t) || 0;
+    const cooldownEnded = !alertedAt ||
+      clock.getTime() - alertedAt * 1000 >= ATH_ALERT_COOLDOWN_MS;
+    if (marketCap <= previous) {
+      if (token.q) { delete token.q; changed = true; }
+      continue;
+    }
+    if (channelId) {
+      // A source without an identifiable pool and positive price is not
+      // verifiable, even when DEX Screener returns a market-cap number.
       const key = poolKey(pair);
-      const pending = Array.isArray(token.q) ? token.q : null;
-      const elapsed = ts - (Number(pending?.[0]) || 0);
-      if (!pending || pending[1] !== key || elapsed < 30 || elapsed > 300) {
-        token.q = [ts, key];
-        changed = true;
+      const price = Number(pair?.priceUsd);
+      if (!key || !Number.isFinite(price) || price <= 0) {
+        if (token.q) { delete token.q; changed = true; }
         continue;
+      }
+      const ts = Math.floor(clock.getTime() / 1000);
+      const pending = Array.isArray(token.q) ? token.q : null;
+      const lastAt = Number(pending?.[4]) || Number(pending?.[0]) || 0;
+      const elapsed = ts - lastAt;
+      const firstCap = Number(pending?.[2]) || 0;
+      // A sustained high must remain near the first observed high; a single
+      // wick or a fluctuating bad DEX value restarts verification.
+      const stable = firstCap > 0 &&
+        marketCap >= firstCap * 0.90 && marketCap <= firstCap * 1.10;
+      const consecutive = Boolean(pending && pending[1] === key && stable &&
+        elapsed >= 30 && elapsed <= 150 && ts - Number(pending[0]) <= 360);
+      const checks = consecutive ? (Number(pending[3]) || 1) + 1 : 1;
+      if (checks < 3) {
+        token.q = consecutive
+          ? [pending[0], key, firstCap, checks, ts]
+          : [ts, key, marketCap, 1, ts];
+        changed = true;
+        continue; // A pending sample never changes token.h or posts.
       }
       delete token.q;
       changed = true;
@@ -577,14 +614,9 @@ export async function updateObservedHighs(client, store, entries, { now, persist
       delete token.q;
       changed = true;
     }
-    if (marketCap <= previous) continue;
-    const manual=Number(token.b);
-    const manualHigh=Number.isFinite(manual)&&manual>0?manual:0;
-    const baseline=Math.max(Number(token.a)||previous,manualHigh);
-    const alertedAt=Number(token.t)||0;
-    const cooldownEnded=!alertedAt||clock.getTime()-alertedAt*1000>=ATH_ALERT_COOLDOWN_MS;
-    const eligible=Boolean(channelId)&&cooldownEnded&&marketCap>Math.max(previous,manualHigh)
-      &&marketCap>baseline&&((marketCap/baseline-1)*100+1e-9)>=minimumPct;
+    const eligible = Boolean(channelId) && cooldownEnded &&
+      marketCap > Math.max(previous, manualHigh) && marketCap > baseline &&
+      ((marketCap / baseline - 1) * 100 + 1e-9) >= minimumPct;
     token.h = marketCap;
     changed = true;
     if (!eligible) continue;
@@ -1028,6 +1060,7 @@ export function buildAlertDiagnostics(token, pair, config, clock = new Date(), l
         (earlyCooldown ? ' · early-warning cooldown' : '') +
         (before[5] ? ' · confirmation pending' : '')),
     '**ATH:** ' + (!config.athChannelId ? 'Notifications off' :
+      pair?._athPoolConsensus?.discordant ? 'Blocked · conflicting prices across liquid DEX pools' :
       mc == null ? 'No live market cap' :
       'MC ' + formatCompact(mc, {usd:true}) + ' · recorded high ' +
         formatCompact(athBase, {usd:true}) +
