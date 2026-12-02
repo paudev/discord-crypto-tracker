@@ -27,7 +27,7 @@ function fixture({athEnabled=true,minPct=0,baseline=null,failAlert=false}={}) {
   return {client,store,calls,posted,setFail(v){failAlert=v}};
 }
 function sample(store,mc,extras={}){
-  return [{token:store.config.tokens[0],pair:{baseToken:{symbol:'DREAD'},priceUsd:0.004,
+  return [{token:store.config.tokens[0],pair:{pairAddress:'ath-test-pool',baseToken:{symbol:'DREAD'},priceUsd:0.004,
     marketCap:mc,liquidity:{usd:12000},url:'https://dexscreener.com/solana/demo',...extras}}];
 }
 test('first observed market cap establishes baseline without a false alert',async()=>{
@@ -38,9 +38,17 @@ test('first observed market cap establishes baseline without a false alert',asyn
   assert.equal(f.store.config.tokens[0].h,1000);
   assert.equal(f.store.config.tokens[0].a,1000);
 });
-test('higher sampled market cap sends notification to configured channel',async()=>{
+const at = m => ({now:()=>new Date(Date.UTC(2026,10,23,0,m,0))});
+
+test('higher sampled market cap alerts only after three consecutive confirmed readings',async()=>{
   const f=fixture({baseline:1000});
-  const result=await updateObservedHighs(f.client,f.store,sample(f.store,1500),{now:()=>new Date('2026-11-23T00:00:00Z')});
+  for (const m of [0,1]) {
+    const result=await updateObservedHighs(f.client,f.store,sample(f.store,1500),at(m));
+    assert.equal(result.alerts,0);
+    assert.equal(f.store.config.tokens[0].h,1000);
+    assert.equal(f.posted.length,0);
+  }
+  const result=await updateObservedHighs(f.client,f.store,sample(f.store,1500),at(2));
   assert.equal(result.alerts,1);
   assert.equal(f.posted.length,1);
   const body=f.posted[0];
@@ -48,38 +56,51 @@ test('higher sampled market cap sends notification to configured channel',async(
   assert.match(body.embeds[0].description,/\$1\.50K/);
   assert.match(body.embeds[0].description,/\$1\.00K/);
   assert.match(body.embeds[0].footer.text,/Not verified lifetime ATH/);
-  assert.equal(body.embeds[0].timestamp,'2026-11-23T00:00:00.000Z');
+  assert.equal(body.embeds[0].timestamp,'2026-11-23T00:02:00.000Z');
   assert.equal(f.store.config.tokens[0].a,1500);
 });
 test('same or lower market caps never create duplicate high alerts',async()=>{
   const f=fixture({baseline:1000});
-  await updateObservedHighs(f.client,f.store,sample(f.store,1200));
-  await updateObservedHighs(f.client,f.store,sample(f.store,1200));
-  await updateObservedHighs(f.client,f.store,sample(f.store,1150));
+  for(const m of [0,1,2])await updateObservedHighs(f.client,f.store,sample(f.store,1200),at(m));
+  await updateObservedHighs(f.client,f.store,sample(f.store,1200),at(3));
+  await updateObservedHighs(f.client,f.store,sample(f.store,1150),at(4));
   assert.equal(f.posted.length,1);
 });
-test('minimum gain and 30-minute cooldown prevent repeating small highs',async()=>{
+test('5 percent minimum and 30-minute cooldown are preserved after confirmation',async()=>{
   const f=fixture({baseline:100,minPct:5});
-  const at=(iso)=>({now:()=>new Date(iso)});
-  await updateObservedHighs(f.client,f.store,sample(f.store,103),at('2026-11-23T00:00:00Z'));
+  await updateObservedHighs(f.client,f.store,sample(f.store,103),at(0));
   assert.equal(f.posted.length,0);
-  await updateObservedHighs(f.client,f.store,sample(f.store,106),at('2026-11-23T00:01:00Z'));
+  for(const m of [1,2,3])await updateObservedHighs(f.client,f.store,sample(f.store,106),at(m));
   assert.equal(f.posted.length,1);
-  await updateObservedHighs(f.client,f.store,sample(f.store,112),at('2026-11-23T00:02:00Z'));
+  assert.equal(f.store.config.tokens[0].a,106);
+  await updateObservedHighs(f.client,f.store,sample(f.store,112),at(4));
   assert.equal(f.posted.length,1);
   assert.equal(f.store.config.tokens[0].h,112);
-  assert.equal(f.store.config.tokens[0].a,106);
-  await updateObservedHighs(f.client,f.store,sample(f.store,113),at('2026-11-23T00:32:00Z'));
+  await updateObservedHighs(f.client,f.store,sample(f.store,113),at(32));
+  assert.equal(f.posted.length,1);
+  for(const m of [34,35,36])await updateObservedHighs(f.client,f.store,sample(f.store,113),at(m));
   assert.equal(f.posted.length,2);
-  assert.equal(f.store.config.tokens[0].t,Math.floor(Date.parse('2026-11-23T00:32:00Z')/1000));
+  assert.equal(f.store.config.tokens[0].t,Math.floor(Date.UTC(2026,10,23,0,36,0)/1000));
 });
-test('configured zero percent still enforces effective five-percent minimum',async()=>{
+test('configured zero percent still enforces the five-percent minimum',async()=>{
   const f=fixture({baseline:100,minPct:0});
-  await updateObservedHighs(f.client,f.store,sample(f.store,104));
+  await updateObservedHighs(f.client,f.store,sample(f.store,104),at(0));
   assert.equal(f.posted.length,0);
   assert.equal(f.store.config.tokens[0].h,104);
-  await updateObservedHighs(f.client,f.store,sample(f.store,106));
+  for(const m of [1,2,3])await updateObservedHighs(f.client,f.store,sample(f.store,106),at(m));
   assert.equal(f.posted.length,1);
+});
+test('candidate that drops back below threshold cannot trigger later',async()=>{
+  const f=fixture({baseline:1000});
+  await updateObservedHighs(f.client,f.store,sample(f.store,1300),at(0));
+  await updateObservedHighs(f.client,f.store,sample(f.store,1300),at(1));
+  assert.equal(f.store.config.tokens[0].q[3],2);
+  await updateObservedHighs(f.client,f.store,sample(f.store,1000),at(2));
+  assert.equal(f.store.config.tokens[0].q,undefined);
+  assert.equal(f.posted.length,0);
+  await updateObservedHighs(f.client,f.store,sample(f.store,1300),at(3));
+  assert.equal(f.posted.length,0);
+  assert.equal(f.store.config.tokens[0].q[3],1);
 });
 test('disabled alerts track sampled highs without posting',async()=>{
   const f=fixture({baseline:100,athEnabled:false});
@@ -94,18 +115,18 @@ test('FDV-only token does not trigger a market-cap high',async()=>{
   assert.equal(f.store.config.tokens[0].h,100);
   assert.equal(f.posted.length,0);
 });
-test('failed notification can retry without breaking dashboard refresh',async()=>{
+test('failed notification can retry after three new valid readings',async()=>{
   const f=fixture({baseline:100,failAlert:true});
   const previous=console.error;console.error=()=>{};
   try{
-    const first=await updateObservedHighs(f.client,f.store,sample(f.store,110));
-    assert.equal(first.alerts,0);
+    for(const m of [0,1])await updateObservedHighs(f.client,f.store,sample(f.store,110),at(m));
+    const failed=await updateObservedHighs(f.client,f.store,sample(f.store,110),at(2));
+    assert.equal(failed.alerts,0);
     assert.equal(f.store.config.tokens[0].h,100);
     f.setFail(false);
-    const second=await updateObservedHighs(f.client,f.store,sample(f.store,110));
-    assert.equal(second.alerts,1);
+    for(const m of [3,4,5])await updateObservedHighs(f.client,f.store,sample(f.store,110),at(m));
     assert.equal(f.posted.length,1);
-  } finally { console.error=previous; }
+  }finally{console.error=previous;}
 });
 test('twelve tokens with stored highs fit private Discord configuration limits',()=>{
   const config={version:1,dashboardChannelId:DASH,athChannelId:ALERT,athMinPct:0,
