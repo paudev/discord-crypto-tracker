@@ -978,6 +978,14 @@ export function buildAlertDiagnostics(token, pair, config, clock = new Date(), l
     d[1] === 2 ? 'DEX API error' : 'No saved sample yet';
   const pool = poolKey(pair) || token.p || token.r?.[0] || 'Unknown';
   const sell = detectLargeSelloff(pair);
+  const sellWindows = pair ? ['m5', 'h1', 'h6'].map((window, i) => {
+    const change = pair.priceChange?.[window], counts = pair.txns?.[window];
+    const pct = change == null || !Number.isFinite(Number(change)) ? 'n/a' :
+      Number(change).toFixed(1) + '%';
+    const buys = Number.isSafeInteger(Number(counts?.buys)) && counts?.buys != null ? counts.buys : '?';
+    const sells = Number.isSafeInteger(Number(counts?.sells)) && counts?.sells != null ? counts.sells : '?';
+    return ['5m','1h','6h'][i] + ' ' + pct + ' · ' + buys + 'B/' + sells + 'S';
+  }).join(' | ') : '';
   const sellCooldown = token.s && clock.getTime() - Number(token.s) * 1000 < SELLOFF_ALERT_COOLDOWN_MS;
   const mc = observedMarketCap(pair);
   const athBase = Math.max(Number(token.h) || 0, Number(token.b) || 0);
@@ -1008,7 +1016,8 @@ export function buildAlertDiagnostics(token, pair, config, clock = new Date(), l
   const earlyCooldown = before[6] && clock.getTime() - Number(before[6]) * 1000 < EARLY_LIQUIDITY_COOLDOWN_MS;
   const parts = [
     '**Alert Diagnostics · ' + symbol + '**',
-    'Last scheduled check: ' + (lastAt ? '<t:' + lastAt + ':R> · ' + status : 'Not yet sampled'),
+    'Last scheduled check: ' + (lastAt ? '<t:' + lastAt + ':R> · ' + status +
+      (clock.getTime() / 1000 - lastAt > 180 ? ' · ⚠️ Refresh overdue' : '') : 'Not yet sampled'),
     'Selected pool: ' + String.fromCharCode(96) + safeText(pool, 24) + String.fromCharCode(96) +
       (d[2] ? ' · changed on latest check' : ''),
     'Live lookup: ' + (lookupError ? 'API error: ' + safeText(lookupError, 75) :
@@ -1017,6 +1026,7 @@ export function buildAlertDiagnostics(token, pair, config, clock = new Date(), l
       sell ? (sell.window + ' conditions met' + (sellCooldown ? ' · cooldown active' : ' · eligible now')) :
       'No 5m, 1h or 6h condition met') +
       (token.s ? ' · last alert <t:' + Number(token.s) + ':R>' : ''),
+    ...(sellWindows ? ['Windows: ' + sellWindows] : []),
     '**Rug/Liquidity:** ' + (!config.rugChannelId ? 'Disabled' :
       drop === null ? 'No recent same-pool baseline; waiting for samples' :
       drop.toFixed(1) + '% USD liquidity drop from baseline' +
