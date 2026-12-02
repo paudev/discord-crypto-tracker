@@ -38,25 +38,26 @@ function f({token={chain:'solana',address:ADDRESS,symbol:'STOW',h:170070,a:17007
 }
 const entry=(fx,p)=>[{token:fx.token,pair:p}];
 
-test('a one-token watchlist preserves its established pair over a different deeper pool',async()=>{
+test('a one-token watchlist always selects the deeper pool even if an old pool is saved',async()=>{
  const canonical=market({pool:'canonical-pool',mc:170070,price:.00017,liq:18000});
  const inflated=market({pool:'different-pool',mc:242870,price:.000243,liq:25000});
  const fetcher=async(url)=>({ok:true,json:async()=>[inflated,canonical]});
  const tracked={chain:'solana',address:ADDRESS,p:'canonical-pool'};
  const one=await fetchTokenPair(tracked,fetcher);
- assert.equal(one.pairAddress,'canonical-pool');
- assert.equal(one.marketCap,170070);
+ assert.equal(one.pairAddress,'different-pool');
+ assert.equal(one.marketCap,242870);
  const bulk=await fetchAllPairs([tracked],fetcher);
- assert.equal(bulk[0].pair.marketCap,170070);
+ assert.equal(bulk[0].pair.marketCap,242870);
+ assert.equal(bulk[0].athPair.pairAddress,bulk[0].pair.pairAddress);
  const unknown=await fetchTokenPair({chain:'solana',address:ADDRESS},fetcher);
  assert.equal(unknown.pairAddress,'different-pool');
 });
-test('a saved rug pool remains preferred on the single-token DEX endpoint',async()=>{
+test('a saved rug pool never overrides the most liquid pair on the single-token DEX endpoint',async()=>{
  const main=market({pool:'established',liq:8000,mc:120000});
  const secondary=market({pool:'other',liq:9000,mc:240000});
  const tracked={chain:'solana',address:ADDRESS,r:['established',8000,.00012,1790000000,0]};
  const value=await fetchTokenPair(tracked,async()=>({ok:true,json:async()=>[secondary,main]}));
- assert.equal(value.pairAddress,'established');
+ assert.equal(value.pairAddress,'other');
 });
 
 test('STOW-like 42.81% false ATH never posts after a single DEX high reading',async()=>{
@@ -136,12 +137,12 @@ test('DEX market cap without a positive price or pool identifier cannot create a
  assert.equal(fx.token.h,170070);
  assert.equal(fx.token.q,undefined);
 });
-test('rug and selloff detectors still fire from the pinned pool when their genuine conditions are met',async()=>{
+test('rug and selloff detectors use the currently most liquid pool when their conditions are met',async()=>{
  const at=Math.floor(Date.UTC(2026,11,2,6,36)/1000);
  const token={chain:'solana',address:ADDRESS,p:'canonical-pool',symbol:'STOW',
    h:170070,a:170070,r:['canonical-pool',12000,.00017,at,0]};
  const fx=f({token});
- const alternative=market({pool:'other',liq:45000,price:.000243,mc:242870});
+ const alternative=market({pool:'other',liq:1200,price:.000243,mc:242870});
  const actual=market({pool:'canonical-pool',liq:2000,price:.00005,mc:50000,m5:-30,buys:10,sells:35});
  const result=await fetchAllPairs([token],async()=>({ok:true,json:async()=>[alternative,actual]}));
  assert.equal(result[0].pair.pairAddress,'canonical-pool');
@@ -231,7 +232,7 @@ test('STOW ATH uses active primary pool from FIRST response, not its old pinned 
  };
  for(const minute of [37,38,39]){
    const response=await fetchAllPairs([tracked],marketFetcher);
-   assert.equal(response[0].pair.pairAddress,'old-thin-pool');
+   assert.equal(response[0].pair.pairAddress,'primary-pumpswap');
    assert.equal(response[0].athPair.pairAddress,'primary-pumpswap');
    assert.equal(response[0].athPair.marketCap,179800);
    const result=await updateObservedHighs(fxt.client,fxt.store,response,clock(minute));
@@ -258,7 +259,7 @@ test('ATH pool choice shares one batched DEX request with two tracked tokens',as
    return {ok:true,json:async()=>[old,primary,unrelated]};
  });
  assert.equal(requests,1);
- assert.equal(response[0].pair.pairAddress,'old-thin-pool');
+ assert.equal(response[0].pair.pairAddress,'new-active-pool');
  assert.equal(response[0].athPair.pairAddress,'new-active-pool');
  assert.equal(response[1].athPair.pairAddress,'other-mint');
 });
