@@ -106,24 +106,33 @@ test('a large unconfirmed ATH loses confirmation if market cap falls over 10%',a
  assert.equal(fx.messages.length,0);
  assert.equal(fx.token.h,170070);
 });
-test('muted STOW cannot generate ATH posts but other warning families remain available',async()=>{
+test('a false market-cap spike during ATH cooldown never contaminates saved history',async()=>{
+ const notified=Math.floor(Date.UTC(2026,11,2,6,30)/1000);
  const fx=f({token:{chain:'solana',address:ADDRESS,symbol:'STOW',
-   h:170070,a:170070,am:true,
-   r:['canonical-pool',12000,0.00017,Math.floor(Date.UTC(2026,11,2,6,36)/1000),0]}});
- const high=market({mc:257970,price:.000258});
- for(const minute of [37,38,39]) {
-   const result=await updateObservedHighs(fx.client,fx.store,entry(fx,high),clock(minute));
-   assert.equal(result.alerts,0);
- }
+   h:185000,a:185000,t:notified}});
+ const first=await updateObservedHighs(fx.client,fx.store,
+   entry(fx,market({mc:257970,price:.000258})),clock(37));
+ assert.equal(first.alerts,0);
+ assert.equal(fx.token.h,185000);
+ assert.equal(fx.token.q[3],1);
+ await updateObservedHighs(fx.client,fx.store,
+   entry(fx,market({mc:167000,price:.000167})),clock(38));
+ assert.equal(fx.token.h,185000);
+ assert.equal(fx.token.a,185000);
+ assert.equal(fx.token.q,undefined);
  assert.equal(fx.messages.length,0);
- const drop=market({pool:'canonical-pool',liq:1900,price:.00004,mc:45000,m5:-25,buys:8,sells:30});
- const rug=await updateRugWatch(fx.client,fx.store,entry(fx,drop),clock(40));
- const sell=await updateLargeSelloffs(fx.client,fx.store,entry(fx,drop),clock(40));
- assert.equal(rug.rugAlerts,1);
- assert.equal(sell.selloffAlerts,1);
- assert.deepEqual(fx.messages.map(m=>m.path),['/channels/'+RUG+'/messages','/channels/'+SELL+'/messages']);
 });
-
+test('DEX market cap without a positive price or pool identifier cannot create a fake high',async()=>{
+ const fx=f();
+ for(const minute of [37,38,39]){
+  const invalid=market({mc:257970,price:0,pool:''});
+  const result=await updateObservedHighs(fx.client,fx.store,
+    entry(fx,invalid),clock(minute));
+  assert.equal(result.alerts,0);
+ }
+ assert.equal(fx.token.h,170070);
+ assert.equal(fx.token.q,undefined);
+});
 test('rug and selloff detectors still fire from the pinned pool when their genuine conditions are met',async()=>{
  const at=Math.floor(Date.UTC(2026,11,2,6,36)/1000);
  const token={chain:'solana',address:ADDRESS,p:'canonical-pool',symbol:'STOW',
