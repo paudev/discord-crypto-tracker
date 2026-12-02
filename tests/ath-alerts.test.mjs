@@ -78,7 +78,7 @@ test('5 percent minimum and 30-minute cooldown are preserved after confirmation'
   assert.equal(f.store.config.tokens[0].h,112);
   await updateObservedHighs(f.client,f.store,sample(f.store,113),at(32));
   assert.equal(f.posted.length,1);
-  for(const m of [34,35,36])await updateObservedHighs(f.client,f.store,sample(f.store,113),at(m));
+  for(const m of [34,35,36])await updateObservedHighs(f.client,f.store,sample(f.store,114),at(m));
   assert.equal(f.posted.length,2);
   assert.equal(f.store.config.tokens[0].t,Math.floor(Date.UTC(2026,10,23,0,36,0)/1000));
 });
