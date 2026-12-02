@@ -112,15 +112,17 @@ test('critical rug detection takes precedence over early warning and keeps 6h cr
  assert.match(f.messages[0].embed.title,/Suspected rug/);
 });
 
-test('ATH ignores a single extreme market-cap spike, confirms on next valid reading',async()=>{
+test('ATH ignores an unconfirmed extreme spike, posts after three stable readings',async()=>{
  const f=fixture({rug:false,ath:true,t:{...token(),h:30000,a:30000}});
  await updateObservedHighs(f.client,f.store,entries(f,pair({mc:180000})),date(0));
  assert.equal(f.messages.length,0);
  assert.equal(f.item.h,30000);
  assert.ok(Array.isArray(f.item.q));
  await updateObservedHighs(f.client,f.store,entries(f,pair({mc:170000})),date(1));
+ assert.equal(f.messages.length,0);
+ await updateObservedHighs(f.client,f.store,entries(f,pair({mc:169000})),date(2));
  assert.equal(f.messages.length,1);
- assert.equal(f.item.h,170000);
+ assert.equal(f.item.h,169000);
  assert.equal(f.item.q,undefined);
 });
 
