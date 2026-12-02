@@ -1,8 +1,22 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { fetchTokenPair, fetchAllPairs } from '../src/dexscreener.js';
-import { updateObservedHighs, updateRugWatch, updateLargeSelloffs,
+import { updateObservedHighs as coreUpdateObservedHighs, updateRugWatch, updateLargeSelloffs,
   saveRefreshState, createStorageEmbed } from '../src/tracker.js';
+
+
+function updateObservedHighs(client, store, entries, options = {}) {
+  // Normal ATH logic tests use an agreeing independent quote. Dedicated
+  // verification tests separately assert the actual GeckoTerminal parsing
+  // and fail-closed paths.
+  const priceFetcher = options.priceFetcher || (async () => ({
+    ok: true,
+    json: async () => ({ data: { attributes: {
+      token_prices: { [entries[0].token.address]: String(entries[0].pair.priceUsd) },
+    } } }),
+  }));
+  return coreUpdateObservedHighs(client, store, entries, { ...options, priceFetcher });
+}
 
 const ADDRESS = '8wgwVYMZarRJrhLhhefXTmRFeZ6FmDv8oGJ477WLpump';
 const STORE='423456789012345678', MSG='523456789012345678';
