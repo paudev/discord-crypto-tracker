@@ -1,5 +1,5 @@
 import { CHAIN_CHOICES, MAX_TOKENS, safeText } from './discord.js';
-import { normalizeToken, fetchTokenPair } from './dexscreener.js';
+import { normalizeToken, fetchTokenPair, poolKey } from './dexscreener.js';
 import { cleanupStores, buildAlertDiagnostics, createHighAlertEmbed, createRugAlertEmbed, createSelloffAlertEmbed, hydrateTokenSymbols, loadStore, publishDashboard, saveStore, selectStorageChannel } from './tracker.js';
 
 const STRING = 3;
@@ -66,6 +66,10 @@ export const TRACKER_COMMAND = {
       { type: STRING, name: 'token', description: 'Tracked symbol or contract address', required: true },
       { type: NUMBER, name: 'market-cap', description: 'Historical high USD value, e.g. 48700', required: true, min_value: 0.01 },
     ] },
+    { type: SUBCOMMAND, name: 'ath-rebaseline', description: 'Correct a false observed ATH and reselect the most liquid pool', options: [
+      { type: STRING, name: 'token', description: 'Tracked token symbol or contract address', required: true },
+      { type: NUMBER, name: 'market-cap', description: 'Optional verified market cap in USD (otherwise use current DEX MC)', required: false, min_value: 0.01 },
+    ] },
     { type: SUBCOMMAND, name: 'ath-preview', description: 'Show exact live-format ATH card without changing high records', options: [
       { type: STRING, name: 'token', description: 'Tracked token symbol or contract (defaults to first token)', required: false },
       { type: CHANNEL, name: 'target', description: 'Preview destination (defaults to ATH channel or current channel)', required: false, channel_types: [0] },
@@ -77,7 +81,7 @@ export const TRACKER_COMMAND = {
 };
 
 
-const REGISTERED_COMMAND_REVISION = 8;
+const REGISTERED_COMMAND_REVISION = 9;
 
 /** Register newly added slash commands once from the existing authenticated refresh. */
 export async function syncTrackerCommandsIfNeeded(client, store, applicationId, guildId) {
@@ -114,6 +118,7 @@ const helpText = [
   '• `/tracker ath-channel target:#ath-alerts` — alert for new observed MC highs (optional min-increase)',
   '• `/tracker ath-status` — show sampled highs and ATH reference',
   '• `/tracker ath-set token:DREAD market-cap:48700` — save historical ATH reference',
+  '• `/tracker ath-rebaseline token:GOO` — correct a false observed ATH and reselect the main pool',
   '• `/tracker ath-preview` — show the exact live alert card without changing ATH records',
   '• `/tracker ath-off` — disable alerts',
   '• `/tracker rug-channel target:#rug-alerts` — warn on severe liquidity collapse',
@@ -385,6 +390,45 @@ export async function executeTrackerCommand({ interaction, client, applicationId
       '. This user-entered value is not independently verified.';
   }
 
+  if (command.name === 'ath-rebaseline') {
+    const matches = findTracked(store.config.tokens, optionValue(command, 'token'));
+    if (!matches.length) return 'No matching tracked token. Provide its symbol or contract address.';
+    if (matches.length > 1) return 'Multiple tracked tokens share the same symbol; use its contract address.';
+    const token = matches[0];
+    const requested = optionValue(command, 'market-cap');
+    const manual = requested == null ? null : Number(requested);
+    if (requested != null && (!Number.isFinite(manual) || manual <= 0 || manual > 1e15)) {
+      return 'Enter a valid market cap in USD.';
+    }
+    let pair = null;
+    try {
+      // Intentionally ignore the stored preferred pool for an administrator
+      // repair: reselect the currently most-liquid valid priced pool.
+      pair = await fetchTokenPair({ chain: token.chain, address: token.address }, fetcher);
+    } catch (error) {
+      if (manual === null) return 'Could not verify a current DEX market cap. Provide a manually checked market-cap value or retry.';
+    }
+    const live = pair?.marketCap == null ? NaN : Number(pair.marketCap);
+    const marketCap = manual ?? live;
+    if (!Number.isFinite(marketCap) || marketCap <= 0) {
+      return 'A current DEX market cap is unavailable. Supply market-cap with your verified USD value.';
+    }
+    const resetTime = Date.now();
+    token.h = marketCap;
+    token.a = marketCap;
+    token.t = Math.floor(resetTime / 1000);
+    token.z = resetTime; // Protect this correction against older in-flight refreshes.
+    delete token.q;
+    if (pair?.pairAddress) token.p = poolKey(pair);
+    await saveStore(client, store);
+    const symbol = safeText(token.symbol || pair?.baseToken?.symbol || token.address, 24);
+    return '✅ Rebaselined observed ATH for **' + symbol + '** to **$' +
+      marketCap.toLocaleString('en-US', { maximumFractionDigits: 2 }) +
+      '**. A 30-minute ATH cooldown starts now.' +
+      (pair?.pairAddress ? ' Main DEX pool reselected.' : ' Existing pool selection retained.') +
+      (Number(token.b) > 0 ? ' Your manually entered historical ATH reference is unchanged.' : '') +
+      ' Rug Watch and Selloff Watch channels and cooldowns were not changed.';
+  }
   if (command.name === 'ath-preview') {
     const search = String(optionValue(command, 'token') || '').trim().toLowerCase();
     const targetId = optionValue(command, 'target') || store.config.athChannelId || interaction.channel_id;
