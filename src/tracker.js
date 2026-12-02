@@ -1,5 +1,6 @@
 import { CONFIG_MARKER, MAX_TOKENS, safeText } from './discord.js';
 import { fetchAllPairs, poolKey } from './dexscreener.js';
+import { verifySolanaAthPrice } from './ath-price.js';
 import { deflateRawSync, inflateRawSync, brotliCompressSync, brotliDecompressSync, constants as zlibConstants } from 'node:zlib';
 
 const CONFIG_CHANNEL_NAME = 'crypto-tracker-data';
@@ -535,7 +536,7 @@ export function createHighAlertEmbed(token,pair,previous,current,clock=new Date(
   };
 }
 
-export async function updateObservedHighs(client, store, entries, { now, persist = true } = {}) {
+export async function updateObservedHighs(client, store, entries, { now, persist = true, priceFetcher } = {}) {
   let changed = false, alerts = 0;
   const configured = Number(store.config.athMinPct);
   const minimumPct = Math.max(ATH_ALERT_MIN_INCREASE_PCT, Number.isFinite(configured) && configured >= 0 ? configured : 0);
@@ -613,6 +614,18 @@ export async function updateObservedHighs(client, store, entries, { now, persist
     } else if (token.q) {
       delete token.q;
       changed = true;
+    }
+    if (channelId && token.chain === 'solana') {
+      const verified = await verifySolanaAthPrice(token, pair, priceFetcher);
+      if (!verified.verified) {
+        // A stable but stale/mispriced DEX pool can repeat the same false quote
+        // for minutes. Never save or announce its market cap if GeckoTerminal's
+        // independently selected token price does not corroborate it.
+        console.warn('[tracker:ath:verify] Rejected', token.chain, token.address,
+          'dexMarketCap=', marketCap, 'dexPrice=', pair?.priceUsd,
+          'independentPrice=', verified.externalPrice ?? 'n/a', 'reason=', verified.reason);
+        continue;
+      }
     }
     const eligible = Boolean(channelId) && cooldownEnded &&
       marketCap > Math.max(previous, manualHigh) && marketCap > baseline &&
@@ -1095,7 +1108,7 @@ async function publishDashboardCore(client, store, { fetcher, now } = {}) {
   captureMarketDiagnostics(entries, clock);
   // One state write instead of a separate edit for each alert family.
   await hydrateTokenSymbols(client, store, { entries, persist: false });
-  const highs = await updateObservedHighs(client, store, entries, { now, persist: false });
+  const highs = await updateObservedHighs(client, store, entries, { now, persist: false, priceFetcher: fetcher });
   const rugs = await updateRugWatch(client, store, entries, { now, persist: false });
   const selloffs = await updateLargeSelloffs(client, store, entries, { now, persist: false });
   await saveRefreshState(client, store);
