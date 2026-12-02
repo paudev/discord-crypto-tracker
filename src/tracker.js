@@ -1,6 +1,5 @@
 import { CONFIG_MARKER, MAX_TOKENS, safeText } from './discord.js';
 import { fetchAllPairs, poolKey } from './dexscreener.js';
-import { verifyDexAthQuote } from './ath-price.js';
 import { deflateRawSync, inflateRawSync, brotliCompressSync, brotliDecompressSync, constants as zlibConstants } from 'node:zlib';
 
 const CONFIG_CHANNEL_NAME = 'crypto-tracker-data';
@@ -536,13 +535,16 @@ export function createHighAlertEmbed(token,pair,previous,current,clock=new Date(
   };
 }
 
-export async function updateObservedHighs(client, store, entries, { now, persist = true, priceFetcher } = {}) {
+export async function updateObservedHighs(client, store, entries, { now, persist = true } = {}) {
   let changed = false, alerts = 0;
   const configured = Number(store.config.athMinPct);
   const minimumPct = Math.max(ATH_ALERT_MIN_INCREASE_PCT, Number.isFinite(configured) && configured >= 0 ? configured : 0);
   const channelId = store.config.athChannelId;
   const clock = typeof now === 'function' ? now() : new Date();
-  for (const { token, pair } of entries) {
+  for (const { token, pair: trackedPair, athPair } of entries) {
+    // ATH observes the highest-liquidity active pool from the first DEX
+    // response; Rug Watch still follows its own pinned liquidity baseline.
+    const pair = athPair ?? trackedPair;
     const marketCap = observedMarketCap(pair);
     if (marketCap === null) {
       if (token.q) { delete token.q; changed = true; }
@@ -615,41 +617,28 @@ export async function updateObservedHighs(client, store, entries, { now, persist
       delete token.q;
       changed = true;
     }
-    // The quoted USD price and market cap must be re-read from the SAME
-    // exact pool through DEX Screener's pair endpoint. Use the FRESH value,
-    // not the initial batch's marketCap, for ATH comparisons and the card.
-    let confirmedPair = pair, confirmedCap = marketCap;
-    if (channelId) {
-      const verified = await verifyDexAthQuote(token, pair, priceFetcher);
-      if (!verified.verified) {
-        console.warn('[tracker:ath:verify] Rejected token=', token.address,
-          'pair=', pair?.pairAddress, 'originalMarketCap=', marketCap,
-          'originalPrice=', pair?.priceUsd, 'reason=', verified.reason,
-          'recheckedMarketCap=', verified.marketCap ?? 'unavailable',
-          'recheckedPrice=', verified.price ?? 'unavailable');
-        continue;
-      }
-      confirmedPair = verified.pair;
-      confirmedCap = verified.marketCap;
-    }
-    // A candidate is not a high if the fresh quote is below the saved ATH.
-    if (confirmedCap <= previous) continue;
+    // The ATH comparison is based entirely on the primary market price/cap
+    // from this minute's ORIGINAL DEX call. No pair recheck or extra API call.
     const eligible = Boolean(channelId) && cooldownEnded &&
-      confirmedCap > Math.max(previous, manualHigh) && confirmedCap > baseline &&
-      ((confirmedCap / baseline - 1) * 100 + 1e-9) >= minimumPct;
-    token.h = confirmedCap;
+      marketCap > Math.max(previous, manualHigh) && marketCap > baseline &&
+      ((marketCap / baseline - 1) * 100 + 1e-9) >= minimumPct;
+    token.h = marketCap;
     changed = true;
     if (!eligible) continue;
     try {
       await client.request('/channels/' + channelId + '/messages', {
         method: 'POST',
-        body: { embeds: [createHighAlertEmbed(token, confirmedPair, baseline, confirmedCap, clock)], allowed_mentions: { parse: [] } },
+        body: { embeds: [createHighAlertEmbed(token, pair, baseline, marketCap, clock)], allowed_mentions: { parse: [] } },
       });
+      // Save enough context to diagnose which pool/price caused the NEXT ATH
+      // without needing old runtime logs or another market-data provider.
+      token.y = [Math.floor(clock.getTime()/1000), poolKey(pair), marketCap,
+        Number(pair.priceUsd), Number(pair.liquidity?.usd) || 0];
       console.info('[tracker:ath:published] token=', token.address,
-        'pool=', confirmedPair.pairAddress, 'previousATH=', baseline,
-        'freshPrice=', confirmedPair.priceUsd, 'freshMarketCap=', confirmedCap,
-        'candidatePrice=', pair.priceUsd, 'candidateMarketCap=', marketCap);
-      token.a = confirmedCap;
+        'pool=', pair.pairAddress, 'previousATH=', baseline, 'price=', pair.priceUsd,
+        'marketCap=', marketCap, 'poolLiquidity=', pair.liquidity?.usd,
+        'manuallyRecordedATH=', manualHigh);
+      token.a = marketCap;
       token.t = Math.floor(clock.getTime()/1000);
       alerts++;
     } catch (error) {
@@ -1119,7 +1108,7 @@ async function publishDashboardCore(client, store, { fetcher, now } = {}) {
   captureMarketDiagnostics(entries, clock);
   // One state write instead of a separate edit for each alert family.
   await hydrateTokenSymbols(client, store, { entries, persist: false });
-  const highs = await updateObservedHighs(client, store, entries, { now, persist: false, priceFetcher: fetcher });
+  const highs = await updateObservedHighs(client, store, entries, { now, persist: false });
   const rugs = await updateRugWatch(client, store, entries, { now, persist: false });
   const selloffs = await updateLargeSelloffs(client, store, entries, { now, persist: false });
   await saveRefreshState(client, store);
