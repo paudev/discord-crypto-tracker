@@ -9,20 +9,7 @@ import {
 import { executeTrackerCommand } from '../src/commands.js';
 
 
-function updateObservedHighs(client, store, entries, options = {}) {
-  // Standard ATH tests re-quote the exact DEX pair. Separate tests exercise
-  // price mismatches, wrong pool identifiers and recheck outages.
-  const priceFetcher = options.priceFetcher || (async () => ({
-    ok: true, json: async () => ({
-      pairs: [{
-        ...entries[0].pair,
-        chainId: entries[0].token.chain,
-        baseToken: { ...entries[0].pair.baseToken, address: entries[0].token.address },
-      }],
-    }),
-  }));
-  return coreUpdateObservedHighs(client, store, entries, { ...options, priceFetcher });
-}
+const updateObservedHighs = coreUpdateObservedHighs;
 
 const SOL='So11111111111111111111111111111111111111112';
 const STORE='423456789012345678', MSG='523456789012345678';
