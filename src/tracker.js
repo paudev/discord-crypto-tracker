@@ -542,8 +542,8 @@ export async function updateObservedHighs(client, store, entries, { now, persist
   const channelId = store.config.athChannelId;
   const clock = typeof now === 'function' ? now() : new Date();
   for (const { token, pair: trackedPair, athPair } of entries) {
-    // ATH observes the highest-liquidity active pool from the first DEX
-    // response; Rug Watch still follows its own pinned liquidity baseline.
+    // All alert families and dashboard use the same highest-liquidity pool
+    // from this refresh. Rug Watch compares only baselines from that pool.
     const pair = athPair ?? trackedPair;
     const marketCap = observedMarketCap(pair);
     if (marketCap === null) {
@@ -747,6 +747,9 @@ export async function updateRugWatch(client, store, entries, { now, persist = tr
     const oldLiquidity = Number(prior?.[1]);
     const oldPrice = Number(prior?.[2]);
     const age = ts - (Number(prior?.[3]) || 0);
+    // The current pool is always the highest-liquidity market from the DEX
+    // response. On a pool switch, never compare it to the prior pool's
+    // liquidity or price; the new pool must first establish its own baseline.
     const recent = prior?.[0] === key && age > 0 && age <= RUG_MAX_SAMPLE_GAP_MS / 1000;
     const healthy = oldLiquidity >= RUG_MIN_BASE_LIQUIDITY_USD &&
       Number.isFinite(oldPrice) && oldPrice > 0;
