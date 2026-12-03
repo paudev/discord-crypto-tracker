@@ -73,7 +73,7 @@ export const TRACKER_COMMAND = {
     { type: SUBCOMMAND, name: 'ath-preview', description: 'Show exact live-format ATH card without changing high records', options: [
       { type: STRING, name: 'token', description: 'Tracked token symbol or contract (defaults to first token)', required: false },
       { type: CHANNEL, name: 'target', description: 'Preview destination (defaults to ATH channel or current channel)', required: false, channel_types: [0] },
-      { type: NUMBER, name: 'increase', description: 'Simulated percentage gain (default 15)', required: false, min_value: 1, max_value: 100 },
+      { type: NUMBER, name: 'increase', description: 'Simulated percentage gain (1-1000%, default 15)', required: false, min_value: 1, max_value: 1000 },
     ] },
     { type: SUBCOMMAND, name: 'cleanup', description: 'Safely remove redundant bot-created data channels' },
     { type: SUBCOMMAND, name: 'help', description: 'Show tracker commands and setup instructions' },
@@ -81,7 +81,7 @@ export const TRACKER_COMMAND = {
 };
 
 
-const REGISTERED_COMMAND_REVISION = 9;
+const REGISTERED_COMMAND_REVISION = 10;
 
 /** Register newly added slash commands once from the existing authenticated refresh. */
 export async function syncTrackerCommandsIfNeeded(client, store, applicationId, guildId) {
@@ -435,7 +435,7 @@ export async function executeTrackerCommand({ interaction, client, applicationId
     const targetId = optionValue(command, 'target') || store.config.athChannelId || interaction.channel_id;
     const rawIncrease = optionValue(command, 'increase');
     const increase = rawIncrease == null ? 15 : Number(rawIncrease);
-    if (!Number.isFinite(increase) || increase < 1 || increase > 100) return 'Preview increase must be between 1% and 100%.';
+    if (!Number.isFinite(increase) || increase < 1 || increase > 1000) return 'Preview increase must be between 1% and 1000%.';
     if (!/^\d{16,22}$/.test(String(targetId ?? ''))) return 'Choose a valid text channel.';
     if (targetId === store.configChannelId) return 'Preview alerts cannot be sent to the private storage channel.';
     const channels = await client.request('/guilds/' + guildId + '/channels');
