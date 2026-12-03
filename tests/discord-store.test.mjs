@@ -413,6 +413,41 @@ test('ATH preview posts the real-looking ATH card to selected channel without up
   assert.equal(client.messages.get(GENERAL).length,1);
 });
 
+test('ATH preview allows a 1000% simulated gain, blocks over 1000%, and never updates the stored ATH',async()=>{
+  const client=createFakeDiscord();
+  const live=()=>({ok:true,json:async()=>[{
+    chainId:'solana',baseToken:{address:SOL,symbol:'DREAD'},
+    pairAddress:'preview-test-pool',priceUsd:'0.0001',marketCap:200000,
+    liquidity:{usd:12000},url:'https://dexscreener.com/solana/preview-test-pool',
+  }]});
+  await executeTrackerCommand({
+    interaction:interaction('storage',[opt('target',PRIVATE)]),client,applicationId:APP,
+  });
+  await executeTrackerCommand({
+    interaction:interaction('add',[opt('chain','solana'),opt('address',SOL)]),
+    client,applicationId:APP,fetcher:live,
+  });
+  const original=JSON.stringify((await loadStore(client,GUILD)).config);
+  const beforeMessages=client.messages.get(GENERAL).length;
+  const accepted=await executeTrackerCommand({
+    interaction:interaction('ath-preview',[opt('token',SOL),opt('increase',1000)]),
+    client,applicationId:APP,fetcher:live,
+  });
+  assert.equal(accepted.embeds?.length,1);
+  assert.match(accepted.embeds[0].description,/\+1000\.00%/);
+  assert.match(accepted.embeds[0].description,/\$2\.20M/);
+  assert.equal(client.messages.get(GENERAL).length,beforeMessages+1);
+  assert.equal(JSON.stringify((await loadStore(client,GUILD)).config),original);
+
+  const blocked=await executeTrackerCommand({
+    interaction:interaction('ath-preview',[opt('token',SOL),opt('increase',1001)]),
+    client,applicationId:APP,fetcher:live,
+  });
+  assert.match(blocked,/between 1% and 1000%/);
+  assert.equal(client.messages.get(GENERAL).length,beforeMessages+1);
+  assert.equal(JSON.stringify((await loadStore(client,GUILD)).config),original);
+});
+
 test('ATH preview works without alert setup in command channel and supports contract selection',async()=>{
   const client=createFakeDiscord();
   const live=()=>({ok:true,json:async()=>[{
@@ -456,7 +491,11 @@ test('authenticated refresh registers the ATH preview slash command once and rem
       puts++;
       const command=opts.body[0];
       assert.equal(command.name,'tracker');
-      assert.ok(command.options.some(x=>x.name==='ath-preview'));
+      const preview = command.options.find(x=>x.name==='ath-preview');
+      assert.ok(preview);
+      const increaseOption = preview.options.find(x=>x.name==='increase');
+      assert.equal(increaseOption.min_value,1);
+      assert.equal(increaseOption.max_value,1000);
       assert.ok(command.options.some(x=>x.name==='selloff-channel'));
       assert.ok(command.options.some(x=>x.name==='selloff-preview'));
       assert.ok(command.options.some(x=>x.name==='alert-diagnostics'));
@@ -469,7 +508,7 @@ test('authenticated refresh registers the ATH preview slash command once and rem
   const store=await loadStore(client,GUILD);
   assert.equal(await syncTrackerCommandsIfNeeded(client,store,APP,GUILD),true);
   assert.equal(puts,1);
-  assert.equal((await loadStore(client,GUILD)).config.cv,9);
+  assert.equal((await loadStore(client,GUILD)).config.cv,10);
   assert.equal(await syncTrackerCommandsIfNeeded(client,store,APP,GUILD),false);
   assert.equal(puts,1);
 });
