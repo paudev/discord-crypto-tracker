@@ -69,22 +69,29 @@ test('same or lower market caps never create duplicate high alerts',async()=>{
   await updateObservedHighs(f.client,f.store,sample(f.store,1150),at(4));
   assert.equal(f.posted.length,1);
 });
-test('5 percent minimum and 30-minute cooldown are preserved after confirmation',async()=>{
+test('5 percent minimum and rolling one-hour per-token cooldown are enforced after confirmation',async()=>{
   const f=fixture({baseline:100,minPct:5});
   await updateObservedHighs(f.client,f.store,sample(f.store,103),at(0));
-  assert.equal(f.posted.length,0);
+  assert.equal(f.posted.length,0); // still requires at least 5% gain
   for(const m of [1,2,3])await updateObservedHighs(f.client,f.store,sample(f.store,106),at(m));
   assert.equal(f.posted.length,1);
   assert.equal(f.store.config.tokens[0].a,106);
   for(const m of [4,5,6])await updateObservedHighs(f.client,f.store,sample(f.store,112),at(m));
-  assert.equal(f.posted.length,1); // no repeat inside cooldown
-  assert.equal(f.store.config.tokens[0].h,112); // confirmed history
+  assert.equal(f.posted.length,1); // no repeat inside the hour
+  assert.equal(f.store.config.tokens[0].h,112); // validated highs still recorded
   for(const m of [7,8,9])await updateObservedHighs(f.client,f.store,sample(f.store,113),at(m));
   assert.equal(f.posted.length,1);
   assert.equal(f.store.config.tokens[0].h,113);
   for(const m of [33,34,35])await updateObservedHighs(f.client,f.store,sample(f.store,114),at(m));
-  assert.equal(f.posted.length,2);
-  assert.equal(f.store.config.tokens[0].t,Math.floor(Date.UTC(2026,10,23,0,35,0)/1000));
+  assert.equal(f.posted.length,1); // 32 minutes later still cooling down
+  assert.equal(f.store.config.tokens[0].h,114);
+  for(const m of [60,61,62])await updateObservedHighs(f.client,f.store,sample(f.store,115),at(m));
+  assert.equal(f.posted.length,1); // last sample is 59 minutes after alert at :03
+  assert.equal(f.store.config.tokens[0].h,115);
+  for(const m of [63,64,65])await updateObservedHighs(f.client,f.store,sample(f.store,121),at(m));
+  assert.equal(f.posted.length,2); // first confirmed breakout after hour boundary
+  assert.equal(f.store.config.tokens[0].a,121);
+  assert.equal(f.store.config.tokens[0].t,Math.floor(Date.UTC(2026,10,23,1,5,0)/1000));
 });
 test('configured zero percent still enforces the five-percent minimum',async()=>{
   const f=fixture({baseline:100,minPct:0});
@@ -311,4 +318,20 @@ test('twelve tokens can store manual ATHs and cooldown timestamps within embed l
   assert.ok(serialized.length<=3000);
   assert.equal(parseConfig(serialized)?.tokens.length,12);
   assert.ok(createStorageEmbed(config).description.length<=4096);
+});
+
+test('one-hour interval never posts without a confirmed higher ATH',async()=>{
+  const f=fixture({baseline:185000,minPct:5});
+  for(const m of [0,1,2])await updateObservedHighs(f.client,f.store,sample(f.store,200000),at(m));
+  assert.equal(f.posted.length,1);
+  for(const m of [60,61,62])await updateObservedHighs(f.client,f.store,sample(f.store,199000),at(m));
+  assert.equal(f.posted.length,1);
+  assert.equal(f.store.config.tokens[0].a,200000);
+  // A 1% increase also does not bypass the configured 5% minimum.
+  for(const m of [63,64,65])await updateObservedHighs(f.client,f.store,sample(f.store,202000),at(m));
+  assert.equal(f.posted.length,1);
+  assert.equal(f.store.config.tokens[0].h,202000);
+  for(const m of [66,67,68])await updateObservedHighs(f.client,f.store,sample(f.store,215000),at(m));
+  assert.equal(f.posted.length,2);
+  assert.equal(f.store.config.tokens[0].a,215000);
 });
