@@ -351,7 +351,7 @@ export async function executeTrackerCommand({ interaction, client, applicationId
     store.config.athChannelId = channelId;
     store.config.athMinPct = minPct;
     await saveStore(client, store);
-    return '✅ High alerts enabled in <#' + channelId + '> with a ' + minPct + '% minimum gain and a 30-minute cooldown. Historical ATH references can be set with /tracker ath-set.';
+    return '✅ High alerts enabled in <#' + channelId + '> with a ' + minPct + '% minimum gain and a 1-hour cooldown. Historical ATH references can be set with /tracker ath-set.';
   }
   if (command.name === 'ath-off') {
     store.config.athChannelId = null;
@@ -371,7 +371,7 @@ export async function executeTrackerCommand({ interaction, client, applicationId
         (Number.isFinite(reference)&&reference>0?' · entered ATH $'+reference.toLocaleString('en-US',{maximumFractionDigits:2}):'');
     });
     return 'Observed market-cap highs\nChannel: ' + target +
-      '\nMinimum increase: ' + Math.max(5,store.config.athMinPct??0) + '% · Cooldown: 30 minutes' +
+      '\nMinimum increase: ' + Math.max(5,store.config.athMinPct??0) + '% · Cooldown: 1 hour' +
       '\nPage ' + page + '/' + pageCount + '\n' + (lines.join('\n') || 'No tracked tokens') +
       '\nObserved highs are sampled; manually entered ATHs are not independently verified.';
   }
@@ -425,7 +425,7 @@ export async function executeTrackerCommand({ interaction, client, applicationId
     const symbol = safeText(token.symbol || pair?.baseToken?.symbol || token.address, 24);
     return '✅ Rebaselined observed ATH for **' + symbol + '** to **$' +
       marketCap.toLocaleString('en-US', { maximumFractionDigits: 2 }) +
-      '**. A 30-minute ATH cooldown starts now.' +
+      '**. A 1-hour ATH cooldown starts now.' +
       (pair?.pairAddress ? ' Main DEX pool reselected.' : ' Existing pool selection retained.') +
       (Number(token.b) > 0 ? ' Your manually entered historical ATH reference is unchanged.' : '') +
       ' Rug Watch and Selloff Watch channels and cooldowns were not changed.';
