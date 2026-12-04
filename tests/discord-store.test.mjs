@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { cleanupStores, createStorageEmbed, loadStore, publishDashboard, saveStore, selectStorageChannel, serializeConfig } from '../src/tracker.js';
+import { cleanupStores, createStorageEmbed, loadStore, publishDashboard, saveStore, selectStorageChannel, serializeConfig, updateObservedHighs } from '../src/tracker.js';
 import { executeTrackerCommand, syncTrackerCommandsIfNeeded } from '../src/commands.js';
 
 const GUILD = '123456789012345678';
@@ -718,9 +718,11 @@ test('ATH rebaseline repairs a false recorded high without touching Rug or Sello
  assert.match(result,/Rebaselined observed ATH/);
  assert.match(result,/\$128,000/);
  assert.match(result,/historical ATH reference is unchanged/);
+ assert.match(result,/ATH confirmation can start immediately/);
  const current=(await loadStore(client,GUILD)).config;
  assert.equal(current.tokens[0].h,128000);
  assert.equal(current.tokens[0].a,128000);
+ assert.equal(current.tokens[0].t,0);
  assert.equal(current.tokens[0].p,'most-liquid');
  assert.equal(current.tokens[0].q,undefined);
  assert.ok(current.tokens[0].z>0);
@@ -730,6 +732,65 @@ test('ATH rebaseline repairs a false recorded high without touching Rug or Sello
  assert.equal(current.rugChannelId,originalRug);
  assert.equal(current.selloffChannelId,originalSelloff);
 });
+
+test('STOW: correcting a false $315,342 observed ATH permits a verified $300,000 alert after three readings',async()=>{
+ const client=createFakeDiscord();
+ const ATH='623456789012345678', RUG='723456789012345678', SELL='823456789012345678';
+ await selectStorageChannel(client,{guildId:GUILD,targetId:PRIVATE,fallbackDashboardChannelId:GENERAL});
+ const store=await loadStore(client,GUILD);
+ store.config.athChannelId=ATH;
+ store.config.rugChannelId=RUG;
+ store.config.selloffChannelId=SELL;
+ store.config.tokens=[{chain:'solana',address:SOL,symbol:'STOW',
+   h:315342,a:315342,b:185000,
+   t:Math.floor(Date.now()/1000)-300,s:1796216200,
+   p:'old-pool',r:['old-pool',12000,0.000315,1796216400,0]}];
+ await saveStore(client,store);
+ const fixed=await executeTrackerCommand({
+   interaction:interaction('ath-rebaseline',[
+     opt('token',SOL),opt('market-cap',185000)
+   ]),
+   client,applicationId:APP,fetcher:async()=>({ok:true,json:async()=>[
+     {chainId:'solana',pairAddress:'active-main-pool',baseToken:{address:SOL,symbol:'STOW'},
+       priceUsd:'0.00030',marketCap:300000,liquidity:{usd:35000}}
+   ]}),
+ });
+ assert.match(fixed,/Rebaselined observed ATH/);
+ assert.match(fixed,/ATH confirmation can start immediately/);
+ const loaded=await loadStore(client,GUILD);
+ const token=loaded.config.tokens[0];
+ assert.equal(token.h,185000);
+ assert.equal(token.a,185000);
+ assert.equal(token.t,0,'a manual correction must not impose an artificial hour-long cooldown');
+ assert.equal(token.b,185000);
+ const start=Date.now();
+ const pair={chainId:'solana',pairAddress:'active-main-pool',
+   baseToken:{address:SOL,symbol:'STOW'},priceUsd:'0.00030',
+   marketCap:300000,liquidity:{usd:35000}};
+ for(const i of [0,1]){
+   const result=await updateObservedHighs(client,loaded,[{token,pair}],
+     {now:()=>new Date(start + i*60_000)});
+   assert.equal(result.alerts,0);
+   assert.equal(token.h,185000,'unconfirmed high must never overwrite saved reference');
+ }
+ const announced=await updateObservedHighs(client,loaded,[{token,pair}],
+   {now:()=>new Date(start + 120_000)});
+ assert.equal(announced.alerts,1);
+ assert.equal(token.h,300000);
+ assert.equal(token.a,300000);
+ assert.ok(token.t>0,'real posted alert starts the one-hour notification cooldown');
+ const posts=client.messages.get(ATH)||[];
+ assert.equal(posts.length,1);
+ assert.match(posts[0].embeds[0].description,/\$300\.00K/);
+ assert.match(posts[0].embeds[0].description,/\$185\.00K/);
+ const saved=(await loadStore(client,GUILD)).config;
+ assert.equal(saved.tokens[0].h,300000);
+ assert.equal(saved.tokens[0].b,185000);
+ assert.equal(saved.rugChannelId,RUG);
+ assert.equal(saved.selloffChannelId,SELL);
+ assert.equal(saved.tokens[0].s,1796216200);
+});
+
 test('ATH rebaseline requires a valid live or manually checked market cap',async()=>{
  const client=createFakeDiscord();
  await selectStorageChannel(client,{guildId:GUILD,targetId:PRIVATE,fallbackDashboardChannelId:GENERAL});
