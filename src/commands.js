@@ -411,7 +411,10 @@ export async function executeTrackerCommand({ interaction, client, applicationId
     const resetTime = Date.now();
     token.h = marketCap;
     token.a = marketCap;
-    token.t = Math.floor(resetTime / 1000);
+    // A correction is not an ATH notification. Do not start a fresh
+    // one-hour cooldown: that would silently consume the next verified high
+    // into token.h without posting, preventing a later alert for that rise.
+    token.t = 0;
     token.z = resetTime; // Protect this correction against older in-flight refreshes.
     delete token.q;
     delete token.y; // An admin correction also invalidates the prior ATH source audit.
@@ -420,7 +423,7 @@ export async function executeTrackerCommand({ interaction, client, applicationId
     const symbol = safeText(token.symbol || pair?.baseToken?.symbol || token.address, 24);
     return '✅ Rebaselined observed ATH for **' + symbol + '** to **$' +
       marketCap.toLocaleString('en-US', { maximumFractionDigits: 2 }) +
-      '**. A 1-hour ATH cooldown starts now.' +
+      '**. ATH confirmation can start immediately; the 1-hour cooldown begins after the next real alert.' +
       (pair?.pairAddress ? ' Main DEX pool reselected.' : ' Existing pool selection retained.') +
       (Number(token.b) > 0 ? ' Your manually entered historical ATH reference is unchanged.' : '') +
       ' Rug Watch and Selloff Watch channels and cooldowns were not changed.';
