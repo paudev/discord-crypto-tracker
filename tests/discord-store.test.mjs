@@ -343,28 +343,31 @@ test('ATH channel command stores a selected existing text channel without creati
   client.channels.push({id:ALERTS,type:0,name:'market-cap-alerts'});
   await executeTrackerCommand({interaction:interaction('storage',[opt('target',PRIVATE)]),client,applicationId:APP});
   const response=await executeTrackerCommand({interaction:interaction('ath-channel',[
-    opt('target',ALERTS),opt('min-increase',5)
+    opt('target',ALERTS)
   ]),client,applicationId:APP});
   assert.match(response,/alerts enabled/);
   const store=await loadStore(client,GUILD);
   assert.equal(store.config.athChannelId,ALERTS);
-  assert.equal(store.config.athMinPct,5);
+  assert.equal(store.config.athMinPct,undefined);
+  assert.match(response,/any confirmed new market-cap high/);
+  assert.match(response,/1-hour/);
   assert.equal(client.log.filter(x=>x.method==='POST'&&x.path==='/guilds/'+GUILD+'/channels').length,0);
   const status=await executeTrackerCommand({interaction:interaction('ath-status'),client,applicationId:APP});
-  assert.match(status,/Minimum increase: 5%/);
+  assert.match(status,/Any confirmed market cap higher than the saved ATH/);
+  assert.match(status,/Cooldown: 1 hour per token/);
   const disabled=await executeTrackerCommand({interaction:interaction('ath-off'),client,applicationId:APP});
   assert.match(disabled,/disabled/);
   assert.equal((await loadStore(client,GUILD)).config.athChannelId,null);
 });
-test('ATH channel command rejects private storage and invalid percentage',async()=>{
+test('ATH channel command rejects private storage and invalid destinations',async()=>{
   const client=createFakeDiscord();
   await executeTrackerCommand({interaction:interaction('storage',[opt('target',PRIVATE)]),client,applicationId:APP});
   const wrong=await executeTrackerCommand({interaction:interaction('ath-channel',[opt('target',PRIVATE)]),client,applicationId:APP});
   assert.match(wrong,/different channel/);
-  const tooLarge=await executeTrackerCommand({interaction:interaction('ath-channel',[
-    opt('target',GENERAL),opt('min-increase',101)
+  const unknown=await executeTrackerCommand({interaction:interaction('ath-channel',[
+    opt('target','999999999999999999')
   ]),client,applicationId:APP});
-  assert.match(tooLarge,/5-100%/);
+  assert.match(unknown,/existing text channel/);
   assert.equal((await loadStore(client,GUILD)).config.athChannelId,undefined);
 });
 test('adding a token with market cap seeds observed baseline without instant alert',async()=>{
@@ -500,6 +503,9 @@ test('authenticated refresh registers the ATH preview slash command once and rem
       assert.ok(command.options.some(x=>x.name==='selloff-preview'));
       assert.ok(command.options.some(x=>x.name==='alert-diagnostics'));
       assert.ok(command.options.some(x=>x.name==='ath-rebaseline'));
+      const athChannel=command.options.find(x=>x.name==='ath-channel');
+      assert.ok(athChannel);
+      assert.deepEqual(athChannel.options.map(o=>o.name),['target']);
       assert.ok(command.options.length<=25);
       return [{name:'tracker'}];
     }
@@ -508,7 +514,7 @@ test('authenticated refresh registers the ATH preview slash command once and rem
   const store=await loadStore(client,GUILD);
   assert.equal(await syncTrackerCommandsIfNeeded(client,store,APP,GUILD),true);
   assert.equal(puts,1);
-  assert.equal((await loadStore(client,GUILD)).config.cv,10);
+  assert.equal((await loadStore(client,GUILD)).config.cv,11);
   assert.equal(await syncTrackerCommandsIfNeeded(client,store,APP,GUILD),false);
   assert.equal(puts,1);
 });

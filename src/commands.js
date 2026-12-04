@@ -56,7 +56,6 @@ export const TRACKER_COMMAND = {
     ] },
     { type: SUBCOMMAND, name: 'ath-channel', description: 'Send observed market-cap high alerts to a text channel', options: [
       { type: CHANNEL, name: 'target', description: 'Destination for new observed market-cap highs', required: true, channel_types: [0] },
-      { type: NUMBER, name: 'min-increase', description: 'Minimum gain (at least 5%, default 5%)', required: false, min_value: 5, max_value: 100 },
     ] },
     { type: SUBCOMMAND, name: 'ath-off', description: 'Disable observed market-cap alerts' },
     { type: SUBCOMMAND, name: 'ath-status', description: 'Show observed highs and alert channel', options: [
@@ -81,7 +80,7 @@ export const TRACKER_COMMAND = {
 };
 
 
-const REGISTERED_COMMAND_REVISION = 10;
+const REGISTERED_COMMAND_REVISION = 11;
 
 /** Register newly added slash commands once from the existing authenticated refresh. */
 export async function syncTrackerCommandsIfNeeded(client, store, applicationId, guildId) {
@@ -115,7 +114,7 @@ const helpText = [
   '• `/tracker remove address:<CA>` — stop tracking a token',
   '• `/tracker list` — list all tracked tokens',
   '• `/tracker refresh` — fetch the latest prices now',
-  '• `/tracker ath-channel target:#ath-alerts` — alert for new observed MC highs (optional min-increase)',
+  '• `/tracker ath-channel target:#ath-alerts` — alert on any confirmed new market-cap high (1-hour interval)',
   '• `/tracker ath-status` — show sampled highs and ATH reference',
   '• `/tracker ath-set token:DREAD market-cap:48700` — save historical ATH reference',
   '• `/tracker ath-rebaseline token:GOO` — correct a false observed ATH and reselect the main pool',
@@ -339,19 +338,15 @@ export async function executeTrackerCommand({ interaction, client, applicationId
   }
   if (command.name === 'ath-channel') {
     const channelId = optionValue(command, 'target');
-    const requested = optionValue(command, 'min-increase');
-    const minPct = requested == null ? 5 : Number(requested);
     if (!/^\d{16,22}$/.test(String(channelId ?? ''))) return 'Select a valid text channel.';
     if (channelId === store.configChannelId) return 'Choose a different channel from private storage.';
-    if (!Number.isFinite(minPct) || minPct < 5 || minPct > 100) return 'Minimum increase must be 5-100%.';
     const channels = await client.request('/guilds/' + guildId + '/channels');
     if (!Array.isArray(channels) || !channels.some(c => c.id === channelId && c.type === 0)) {
       return 'Select an existing text channel in this server that SpicyTracker can view.';
     }
     store.config.athChannelId = channelId;
-    store.config.athMinPct = minPct;
     await saveStore(client, store);
-    return '✅ High alerts enabled in <#' + channelId + '> with a ' + minPct + '% minimum gain and a 30-minute cooldown. Historical ATH references can be set with /tracker ath-set.';
+    return '✅ High alerts enabled in <#' + channelId + '> for any confirmed new market-cap high, with a 1-hour per-token cooldown. Historical ATH references can be set with /tracker ath-set.';
   }
   if (command.name === 'ath-off') {
     store.config.athChannelId = null;
@@ -371,7 +366,7 @@ export async function executeTrackerCommand({ interaction, client, applicationId
         (Number.isFinite(reference)&&reference>0?' · entered ATH $'+reference.toLocaleString('en-US',{maximumFractionDigits:2}):'');
     });
     return 'Observed market-cap highs\nChannel: ' + target +
-      '\nMinimum increase: ' + Math.max(5,store.config.athMinPct??0) + '% · Cooldown: 30 minutes' +
+      '\nTrigger: Any confirmed market cap higher than the saved ATH · Cooldown: 1 hour per token' +
       '\nPage ' + page + '/' + pageCount + '\n' + (lines.join('\n') || 'No tracked tokens') +
       '\nObserved highs are sampled; manually entered ATHs are not independently verified.';
   }
@@ -425,7 +420,7 @@ export async function executeTrackerCommand({ interaction, client, applicationId
     const symbol = safeText(token.symbol || pair?.baseToken?.symbol || token.address, 24);
     return '✅ Rebaselined observed ATH for **' + symbol + '** to **$' +
       marketCap.toLocaleString('en-US', { maximumFractionDigits: 2 }) +
-      '**. A 30-minute ATH cooldown starts now.' +
+      '**. A 1-hour ATH cooldown starts now.' +
       (pair?.pairAddress ? ' Main DEX pool reselected.' : ' Existing pool selection retained.') +
       (Number(token.b) > 0 ? ' Your manually entered historical ATH reference is unchanged.' : '') +
       ' Rug Watch and Selloff Watch channels and cooldowns were not changed.';
