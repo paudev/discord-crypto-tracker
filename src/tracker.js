@@ -417,7 +417,8 @@ const ANSI={off:'\x1b[0m',green:'\x1b[1;32m',red:'\x1b[1;31m',cyan:'\x1b[1;36m',
 function color(v,tone=ANSI.white){return tone+v+ANSI.off;}
 function code(lines){const ticks=String.fromCharCode(96).repeat(3);return ticks+'ansi\n'+lines.join('\n')+'\n'+ticks;}
 function percentChange(v){const n=asChange(v);return n===null?'—':n>0?color('↑ +'+n.toFixed(2)+'%',ANSI.green):n<0?color('↓ '+n.toFixed(2)+'%',ANSI.red):'0.00%';}
-export const ATH_ALERT_COOLDOWN_MS=30*60*1000;
+// ATH can announce a confirmed breakout only once per token per rolling hour.
+export const ATH_ALERT_COOLDOWN_MS=60*60*1000;
 export const ATH_ALERT_MIN_INCREASE_PCT=5;
 
 // Preserve the compact dashboard layout. Each standalone separator has one blank
