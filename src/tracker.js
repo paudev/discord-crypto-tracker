@@ -419,7 +419,8 @@ function code(lines){const ticks=String.fromCharCode(96).repeat(3);return ticks+
 function percentChange(v){const n=asChange(v);return n===null?'—':n>0?color('↑ +'+n.toFixed(2)+'%',ANSI.green):n<0?color('↓ '+n.toFixed(2)+'%',ANSI.red):'0.00%';}
 // ATH can announce a confirmed breakout only once per token per rolling hour.
 export const ATH_ALERT_COOLDOWN_MS=60*60*1000;
-export const ATH_ALERT_MIN_INCREASE_PCT=5;
+
+// Every strictly higher validated ATH qualifies; there is no percentage floor.
 
 // Preserve the compact dashboard layout. Each standalone separator has one blank
 // line above it, including the starting and ending separator.
@@ -538,8 +539,6 @@ export function createHighAlertEmbed(token,pair,previous,current,clock=new Date(
 
 export async function updateObservedHighs(client, store, entries, { now, persist = true } = {}) {
   let changed = false, alerts = 0;
-  const configured = Number(store.config.athMinPct);
-  const minimumPct = Math.max(ATH_ALERT_MIN_INCREASE_PCT, Number.isFinite(configured) && configured >= 0 ? configured : 0);
   const channelId = store.config.athChannelId;
   const clock = typeof now === 'function' ? now() : new Date();
   for (const { token, pair: trackedPair, athPair } of entries) {
@@ -570,8 +569,8 @@ export async function updateObservedHighs(client, store, entries, { now, persist
       token.a = previous;
       changed = true;
     }
-    // The minimum alert GAIN stays at 5%. Verify a market-cap HIGH itself
-    // over three consecutive minute-scale observations from the same DEX pool
+    // Every strictly higher market-cap high qualifies (no minimum gain).
+    // Verify the HIGH over three consecutive readings from the same DEX pool
     // before ever recording it in ATH history or publishing it. This also
     // prevents a false reading during cooldown from contaminating token.h.
     const manual = Number(token.b);
@@ -621,8 +620,7 @@ export async function updateObservedHighs(client, store, entries, { now, persist
     // The ATH comparison is based entirely on the primary market price/cap
     // from this minute's ORIGINAL DEX call. No pair recheck or extra API call.
     const eligible = Boolean(channelId) && cooldownEnded &&
-      marketCap > Math.max(previous, manualHigh) && marketCap > baseline &&
-      ((marketCap / baseline - 1) * 100 + 1e-9) >= minimumPct;
+      marketCap > Math.max(previous, manualHigh, baseline);
     token.h = marketCap;
     changed = true;
     if (!eligible) continue;
@@ -1056,12 +1054,8 @@ export function buildAlertDiagnostics(token, pair, config, clock = new Date(), l
   const meetsEarly = drop !== null && !meetsCritical && drop >= EARLY_LIQUIDITY_DROP_PCT;
   const athNotificationBaseline = Math.max(Number(token.a) || Number(token.h) || 0,
     Number(token.b) || 0);
-  const minAthPercent = Math.max(ATH_ALERT_MIN_INCREASE_PCT,
-    Number(config.athMinPct) || 0);
-  const athGain = athNotificationBaseline > 0 && mc !== null
-    ? (mc / athNotificationBaseline - 1) * 100 : null;
   const athEligible = mc !== null && mc > (Number(token.h) || 0) &&
-    athGain !== null && athGain >= minAthPercent;
+    mc > athNotificationBaseline;
   const criticalCooldown = before[4] && clock.getTime() - Number(before[4]) * 1000 < RUG_ALERT_COOLDOWN_MS;
   const earlyCooldown = before[6] && clock.getTime() - Number(before[6]) * 1000 < EARLY_LIQUIDITY_COOLDOWN_MS;
   const parts = [
@@ -1096,7 +1090,7 @@ export function buildAlertDiagnostics(token, pair, config, clock = new Date(), l
       mc == null ? 'No live market cap' :
       'MC ' + formatCompact(mc, {usd:true}) + ' · recorded high ' +
         formatCompact(athBase, {usd:true}) +
-        (athEligible ? ' · gain threshold met' : ' · no qualifying new high') +
+        (athEligible ? ' · higher than recorded ATH' : ' · no qualifying new high') +
         (athCooldown ? ' · cooldown active' : '') +
         (token.q ? ' · spike confirmation pending' : '')),
     '_Live market conditions may differ from the previous refresh; this is not a historical audit._',
