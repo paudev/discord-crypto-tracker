@@ -56,12 +56,12 @@ function fixture({rug=true,ath=false,sell=false,t=null}={}){
 }
 const entries=(f,p)=>[{token:f.item,pair:p}];
 
-test('slow bleed triggers on 6h decline with real trading pressure without changing 5m/1h rules',()=>{
+test('slow bleed triggers on 6h decline with real trading pressure with revised 6h threshold',()=>{
  const p=pair({m5:-3,h1:-13,h6:-45,buys:40,sells:65});
  assert.deepEqual(detectLargeSelloff(p),{window:'h6',priceChange:-45,buys:40,sells:65});
- assert.equal(detectLargeSelloff(pair({m5:-3,h1:-13,h6:-44.9,buys:40,sells:95})),null);
- assert.equal(detectLargeSelloff(pair({m5:-3,h1:-13,h6:-47,buys:45,sells:54})),null);
- assert.equal(detectLargeSelloff(pair({m5:-3,h1:-13,h6:-47,buys:25,sells:55})),null);
+ assert.equal(detectLargeSelloff(pair({m5:-3,h1:-13,h6:-39.9,buys:40,sells:95})),null);
+ assert.equal(detectLargeSelloff(pair({m5:-3,h1:-13,h6:-47,buys:5,sells:4})),null);
+ assert.equal(detectLargeSelloff(pair({m5:-3,h1:-13,h6:-47,buys:25,sells:0})),null);
  assert.equal(detectLargeSelloff(pair({m5:-3,h1:-13,h6:null,buys:25,sells:100})),null);
 });
 
@@ -79,34 +79,34 @@ test('slow bleed posts in selected selloff channel using existing cooldown',asyn
 test('early liquidity warning only posts on two consecutive qualifying same-pool samples',async()=>{
  const f=fixture();
  await updateRugWatch(f.client,f.store,entries(f,pair()),date(0));
- let first=await updateRugWatch(f.client,f.store,entries(f,pair({liq:4600})),date(1));
+ let first=await updateRugWatch(f.client,f.store,entries(f,pair({liq:7800})),date(1));
  assert.equal(first.earlyLiquidityAlerts,0);
  assert.equal(f.messages.length,0);
- let second=await updateRugWatch(f.client,f.store,entries(f,pair({liq:4500})),date(2));
+ let second=await updateRugWatch(f.client,f.store,entries(f,pair({liq:7600})),date(2));
  assert.equal(second.earlyLiquidityAlerts,1);
  assert.equal(second.rugAlerts,0);
  assert.equal(f.messages.length,1);
  assert.equal(f.messages[0].embed.title,'⚠️ Early Liquidity Warning');
  assert.match(f.messages[0].embed.footer.text,/Not proof of LP withdrawal/);
- assert.equal((await updateRugWatch(f.client,f.store,entries(f,pair({liq:4300})),date(3))).earlyLiquidityAlerts,0);
+ assert.equal((await updateRugWatch(f.client,f.store,entries(f,pair({liq:7400})),date(3))).earlyLiquidityAlerts,0);
  assert.ok(f.item.r[6] > 0);
 });
 
 test('early warning clears a pending confirmation after healthy recovery, missing sample, or changed pool',async()=>{
  const f=fixture();
  await updateRugWatch(f.client,f.store,entries(f,pair()),date(0));
- await updateRugWatch(f.client,f.store,entries(f,pair({liq:4200})),date(1));
+ await updateRugWatch(f.client,f.store,entries(f,pair({liq:7200})),date(1));
  await updateRugWatch(f.client,f.store,entries(f,pair({liq:9500})),date(2));
- await updateRugWatch(f.client,f.store,entries(f,pair({liq:4200})),date(3));
+ await updateRugWatch(f.client,f.store,entries(f,pair({liq:7200})),date(3));
  assert.equal(f.messages.length,0);
  await updateRugWatch(f.client,f.store,[{token:f.item,pair:null,error:'429'}],date(4));
- await updateRugWatch(f.client,f.store,entries(f,pair({liq:4200})),date(5));
+ await updateRugWatch(f.client,f.store,entries(f,pair({liq:7200})),date(5));
  assert.equal(f.messages.length,0);
- await updateRugWatch(f.client,f.store,entries(f,pair({liq:4200,pool:'other-pool'})),date(6));
+ await updateRugWatch(f.client,f.store,entries(f,pair({liq:7200,pool:'other-pool'})),date(6));
  assert.equal(f.messages.length,0);
 });
 
-test('critical rug detection takes precedence over early warning and keeps 6h critical cooldown',async()=>{
+test('critical rug detection takes precedence over early warning and keeps 1h critical cooldown',async()=>{
  const f=fixture();
  await updateRugWatch(f.client,f.store,entries(f,pair()),date(0));
  let r=await updateRugWatch(f.client,f.store,entries(f,pair({liq:2000,price:0.0002})),date(1));
@@ -293,12 +293,12 @@ test('high-entropy maximum 25-token alert history fits Discord storage after upg
 test('invalid priced sample interrupts early liquidity confirmation instead of generating a false alert',async()=>{
  const f=fixture();
  await updateRugWatch(f.client,f.store,entries(f,pair()),date(0));
- await updateRugWatch(f.client,f.store,entries(f,pair({liq:4300})),date(1));
+ await updateRugWatch(f.client,f.store,entries(f,pair({liq:7400})),date(1));
  await updateRugWatch(f.client,f.store,entries(f,pair({liq:null,price:-1})),date(2));
  assert.equal(f.item.r[5],0);
- const next=await updateRugWatch(f.client,f.store,entries(f,pair({liq:4300})),date(3));
+ const next=await updateRugWatch(f.client,f.store,entries(f,pair({liq:7400})),date(3));
  assert.equal(next.earlyLiquidityAlerts,0);
- const confirmed=await updateRugWatch(f.client,f.store,entries(f,pair({liq:4200})),date(4));
+ const confirmed=await updateRugWatch(f.client,f.store,entries(f,pair({liq:7200})),date(4));
  assert.equal(confirmed.earlyLiquidityAlerts,1);
 });
 test('missing API sample cancels pending ATH spike confirmation',async()=>{

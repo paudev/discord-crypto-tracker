@@ -38,19 +38,19 @@ function fixture({enabled=true,fail=false,token={},channel=SELLOFF}={}) {
 }
 function entries(f,pair){return [{token:f.token,pair}];}
 
-test('5-minute rapid selloff requires 20% fall, 2:1 selling and at least 20 trades',()=>{
+test('5-minute rapid selloff requires 15% fall, at least three trades and one sell',()=>{
   const signal=detectLargeSelloff(market({m5:-20,m5buys:7,m5sells:14}));
   assert.deepEqual(signal,{window:'m5',priceChange:-20,buys:7,sells:14});
-  assert.equal(detectLargeSelloff(market({m5:-19.99})),null);
-  assert.equal(detectLargeSelloff(market({m5:-21,m5buys:8,m5sells:15})),null);
-  assert.equal(detectLargeSelloff(market({m5:-21,m5buys:6,m5sells:13})),null);
+  assert.equal(detectLargeSelloff(market({m5:-14.99})),null);
+  assert.equal(detectLargeSelloff(market({m5:-21,m5buys:1,m5sells:1})),null);
+  assert.equal(detectLargeSelloff(market({m5:-21,m5buys:3,m5sells:0})),null);
 });
 
 test('1-hour sustained selloff catches prolonged selling without 5-minute collapse',()=>{
   const signal=detectLargeSelloff(market({m5:-3,h1:-35,h1buys:15,h1sells:35}));
   assert.deepEqual(signal,{window:'h1',priceChange:-35,buys:15,sells:35});
-  assert.equal(detectLargeSelloff(market({m5:-3,h1:-34.9,h1buys:10,h1sells:90})),null);
-  assert.equal(detectLargeSelloff(market({m5:-3,h1:-36,h1buys:20,h1sells:29})),null);
+  assert.equal(detectLargeSelloff(market({m5:-3,h1:-24.9,h1buys:10,h1sells:90})),null);
+  assert.equal(detectLargeSelloff(market({m5:-3,h1:-36,h1buys:2,h1sells:2})),null);
 });
 
 test('missing or invalid data and high sell counts without a price collapse do not trigger',()=>{
@@ -62,7 +62,7 @@ test('missing or invalid data and high sell counts without a price collapse do n
   assert.equal(detectLargeSelloff({...market(),txns:{m5:{buys:null,sells:40}}}),null);
   assert.equal(detectLargeSelloff({...market(),txns:{m5:{buys:0,sells:'bad'}}}),null);
   assert.equal(detectLargeSelloff({...market(),txns:{m5:{buys:0,sells:-24}}}),null);
-  assert.equal(detectLargeSelloff({...market(),txns:{m5:{buys:0,sells:3}}}),null);
+  assert.equal(detectLargeSelloff({...market(),txns:{m5:{buys:0,sells:2}}}),null);
   assert.deepEqual(detectLargeSelloff(market({m5buys:0,m5sells:25})),
     {window:'m5',priceChange:-23,buys:0,sells:25});
 });
@@ -163,4 +163,12 @@ test('normal dashboard refresh reuses existing API response for selloff alerts',
   assert.equal(result.selloffAlerts,1);
   assert.equal(result.selloffEnabled,true);
   assert.equal(f.messages.length,1);
+});
+
+test('single whale sell and extreme drop with missing counts trigger',()=>{
+  assert.equal(detectLargeSelloff(market({m5:-25,m5buys:0,m5sells:1})).window,'m5');
+  assert.equal(detectLargeSelloff(market({m5:-15,m5buys:2,m5sells:1})).window,'m5');
+  const signal=detectLargeSelloff({...market({m5:-25}),txns:null});
+  assert.equal(signal.buys,null);
+  assert.match(createSelloffAlertEmbed({chain:'solana',address:SOL},market(),signal).description,/Unavailable/);
 });

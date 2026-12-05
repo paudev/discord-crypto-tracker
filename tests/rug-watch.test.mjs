@@ -204,3 +204,28 @@ test('liquidity drains across several minute samples trigger from the 15-minute 
   assert.equal(result.rugAlerts,1);
   assert.equal(f.sent.length,1);
 });
+
+test('previous pool disappearance needs two successful samples; API outage breaks confirmation',async()=>{
+  const f=fixture(),t=f.store.config.tokens[0];
+  const time=m=>({now:()=>new Date(Date.UTC(2026,10,26,0,m))});
+  const p=(pool,liq)=>({chainId:'solana',pairAddress:pool,baseToken:{address:SOL,symbol:'DREAD'},priceUsd:0.004,liquidity:{usd:liq}});
+  let calls=0;
+  const fetch=async pools=>fetchAllPairs([t],async()=>{calls++;return {ok:true,json:async()=>pools};});
+  await updateRugWatch(f.client,f.store,await fetch([p('old',12000)]),time(0));
+  await updateRugWatch(f.client,f.store,await fetch([p('new',20000),p('old',11500)]),time(1));
+  assert.equal(f.sent.length,0); assert.equal(t.r[0],'new');
+  await updateRugWatch(f.client,f.store,await fetch([p('other',18000)]),time(2));
+  assert.equal(f.sent.length,0);
+  await updateRugWatch(f.client,f.store,[{token:t,pair:null,error:'429'}],time(3));
+  await updateRugWatch(f.client,f.store,await fetch([p('other',18000)]),time(4));
+  assert.equal(f.sent.length,0);
+  await updateRugWatch(f.client,f.store,await fetch([p('other',18000)]),time(5));
+  assert.equal(f.sent.length,1); assert.match(f.sent[0].embeds[0].title,/Pool missing/);
+  assert.equal(t.r[0],'other'); assert.equal(calls,5);
+});
+test('60% liquidity loss triggers immediately without price drop',async()=>{
+  const f=fixture(),t=f.store.config.tokens[0];
+  const time=m=>({now:()=>new Date(Date.UTC(2026,10,26,0,m))});
+  await updateRugWatch(f.client,f.store,sample(t,{liq:10000}),time(0));
+  assert.equal((await updateRugWatch(f.client,f.store,sample(t,{liq:4000}),time(1))).rugAlerts,1);
+});

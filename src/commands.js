@@ -215,9 +215,7 @@ export async function executeTrackerCommand({ interaction, client, applicationId
     store.config.selloffChannelId = channelId;
     await saveStore(client, store);
     return '✅ Large Selloff alerts enabled in <#' + channelId +
-      '>. Rapid: ≥20% price drop in 5m, ≥20 transactions and ≥2 sells per buy. ' +
-      'Sustained: ≥35% price drop in 1h, ≥50 transactions and ≥2 sells per buy. ' +
-      'Slow Bleed: ≥45% in 6h with ≥100 transactions and ≥1.5 sells per buy. ' +
+      '>. Rapid: ≥15% in 5m, ≥3 trades; sustained: ≥25% in 1h, ≥5 trades; slow bleed: ≥40% in 6h, ≥10 trades. At least one sell; no ratio requirement. Extreme ≥25% 5m drop bypasses trade counts. ' +
       '60-minute per-token cooldown. Rug Watch and ATH alert channels are unchanged.';
   }
   if (command.name === 'selloff-off') {
@@ -230,9 +228,10 @@ export async function executeTrackerCommand({ interaction, client, applicationId
     return '**Large Selloff alerts**\nChannel: ' +
       (store.config.selloffChannelId ? '<#' + store.config.selloffChannelId + '>' : 'Disabled') +
       '\nTracked tokens: ' + store.config.tokens.length + '/' + MAX_TOKENS +
-      '\nRapid: ≥20% price drop in 5m, ≥20 trades and ≥2 sell transactions per buy' +
-      '\nSustained: ≥35% price drop in 1h, ≥50 trades and ≥2 sell transactions per buy' +
-      '\nSlow Bleed: ≥45% price drop in 6h, ≥100 trades and ≥1.5 sell transactions per buy' +
+      '\nRapid: ≥15% in 5m, ≥3 trades' +
+      '\nSustained: ≥25% in 1h, ≥5 trades' +
+      '\nSlow Bleed: ≥40% in 6h, ≥10 trades' +
+      '\nAt least one sell; extreme ≥25% 5m drop bypasses trade counts.' +
       '\nCooldown: 60 minutes per token · Previously alerted tokens: ' + last +
       '\nChecks once per minute with the dashboard. Buy/sell counts are transactions, not dollar volume.' +
       '\nThis warns about selling pressure, not proven rug pulls.';
@@ -283,7 +282,7 @@ export async function executeTrackerCommand({ interaction, client, applicationId
     store.config.rugChannelId = channelId;
     await saveStore(client, store);
     return '✅ Rug watch enabled in <#' + channelId +
-      '>. Critical alerts: 95%+ liquidity drop, or 70%+ liquidity and 50%+ price loss in 15m. Early warnings: ≥60% USD liquidity drop confirmed twice. Not proof of fraud.';
+      '>. Critical: ≥60% liquidity loss; severe: ≥90%. Early: ≥30% confirmed twice. Previous pool checked on switches; missing pool warning after two valid responses. Not proof of fraud.';
   }
   if (command.name === 'rug-off') {
     store.config.rugChannelId = null;
@@ -296,10 +295,10 @@ export async function executeTrackerCommand({ interaction, client, applicationId
       (store.config.rugChannelId ? '<#' + store.config.rugChannelId + '>' : 'Disabled') +
       '\nTracked tokens: ' + store.config.tokens.length + '/' + MAX_TOKENS +
       '\nSampled pools: ' + sampled +
-      '\nTrigger: ≥95% liquidity loss OR ≥70% liquidity loss and ≥50% price loss' +
-      '\nOnly the same pool and samples ≤15 minutes apart; starting liquidity ≥$5,000' +
-      '\nEarly warning: ≥60% USD liquidity drop confirmed in 2 consecutive checks · 2-hour cooldown' +
-      '\n6-hour critical cooldown · Data outages and pool switches never trigger a warning.' +
+      '\nCritical: ≥60% liquidity loss; severe: ≥90%' +
+      '\nSame-pool comparisons ≤15 minutes apart; starting liquidity ≥$5,000' +
+      '\nEarly warning: ≥30% confirmed twice · 2-hour cooldown' +
+      '\n1-hour critical cooldown. Previous pool checked on switches; missing pool requires two valid responses. API outages do not alert.' +
       '\nNot a fraud determination.';
   }
   if (command.name === 'rug-preview') {

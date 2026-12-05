@@ -82,6 +82,15 @@ export async function fetchTokenPair(token, fetcher = globalThis.fetch) {
   return selectAthPair(pairs, { chain, address });
 }
 
+function marketEntry(token, pairs, normalized) {
+  const primary = selectAthPair(pairs, normalized);
+  const oldKey = token.r?.[0];
+  const previousRugPair = oldKey ? pairs.find(p => p && p.chainId === normalized.chain &&
+    matchAddress(p.baseToken?.address, normalized.address, normalized.chain) &&
+    poolKey(p) === oldKey) || null : null;
+  return { token, pair: primary, athPair: primary, previousRugPair, poolDataAvailable: true };
+}
+
 export async function fetchAllPairs(tokens, fetcher = globalThis.fetch) {
   // Batch up to 30 token addresses per chain to reduce requests per minute.
   const results = new Array(tokens.length), grouped = new Map();
@@ -98,8 +107,7 @@ export async function fetchAllPairs(tokens, fetcher = globalThis.fetch) {
       if (items.length === 1) {
         const { token, index } = items[0];
         const { chain: tokenChain, address, pairs } = await fetchTokenPools(token, fetcher);
-        const primary = selectAthPair(pairs, { chain: tokenChain, address });
-        results[index] = { token, pair: primary, athPair: primary };
+        results[index] = marketEntry(token, pairs, { chain: tokenChain, address });
         return;
       }
       const addresses = items.map(({ token }) => normalizeToken(token.chain, token.address).address);
@@ -111,8 +119,7 @@ export async function fetchAllPairs(tokens, fetcher = globalThis.fetch) {
       const pairs = await response.json();
       if (!Array.isArray(pairs)) throw new Error('DEX Screener returned invalid token data');
       for (const { token, index } of items) {
-        const primary = selectAthPair(pairs, token);
-        results[index] = { token, pair: primary, athPair: primary };
+        results[index] = marketEntry(token, pairs, token);
       }
     } catch (error) {
       for (const { token, index } of items) results[index] = { token, pair: null, error: error.message };

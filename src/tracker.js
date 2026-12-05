@@ -654,7 +654,7 @@ export async function updateObservedHighs(client, store, entries, { now, persist
 // DEX market data can flag a possible liquidity pull; it cannot prove fraud.
 // Trigger only on fresh samples from the SAME pool (not a pool migration).
 export const RUG_MIN_BASE_LIQUIDITY_USD = 5000;
-export const RUG_ALERT_COOLDOWN_MS = 6 * 60 * 60 * 1000;
+export const RUG_ALERT_COOLDOWN_MS = 60 * 60 * 1000;
 const RUG_MAX_SAMPLE_GAP_MS = 15 * 60 * 1000;
 const RUG_MAX_ALERTS_PER_REFRESH = 5;
 
@@ -662,7 +662,7 @@ export function createRugAlertEmbed(token, pair, beforeLiquidity, beforePrice, c
   const nowLiquidity = Number(pair.liquidity?.usd);
   const nowPrice = Number(pair.priceUsd);
   const liqDrop = (1 - nowLiquidity / beforeLiquidity) * 100;
-  const priceDrop = (1 - nowPrice / beforePrice) * 100;
+  const priceDrop = Number.isFinite(nowPrice) && nowPrice > 0 ? (1 - nowPrice / beforePrice) * 100 : null;
   const symbol = safeText(pair.baseToken?.symbol || token.symbol, 24) || 'Unknown token';
   const chart = dexChartUrl(pair);
   const tick = String.fromCharCode(96);
@@ -672,8 +672,9 @@ export function createRugAlertEmbed(token, pair, beforeLiquidity, beforePrice, c
       '**' + symbol + '** · ' + safeText(token.chain, 16).toUpperCase(),
       'Liquidity: **' + formatCompact(beforeLiquidity, { usd: true }) + '** → **' +
         formatCompact(nowLiquidity, { usd: true }) + '** (🟥 -' + liqDrop.toFixed(1) + '%)',
-      'Price: **' + formatPrice(beforePrice) + '** → **' + formatPrice(nowPrice) +
-        '** (' + (priceDrop > 0 ? '🟥 -' : '+') + Math.abs(priceDrop).toFixed(1) + '%)',
+      ...(liqDrop >= 90 ? ['**Severe liquidity collapse (≥90%)**'] : []),
+      'Price: **' + formatPrice(beforePrice) + '** → **' +
+        (priceDrop === null ? 'Unavailable**' : formatPrice(nowPrice) + '** (' + (priceDrop > 0 ? '🟥 -' : '+') + Math.abs(priceDrop).toFixed(1) + '%)'),
       (chart ? '[View chart](' + chart + ') · ' : '') +
         'CA ' + tick + shortAddress(token.address) + tick,
     ].join('\n'),
@@ -683,7 +684,7 @@ export function createRugAlertEmbed(token, pair, beforeLiquidity, beforePrice, c
   };
 }
 
-export const EARLY_LIQUIDITY_DROP_PCT = 60;
+export const EARLY_LIQUIDITY_DROP_PCT = 30;
 export const EARLY_LIQUIDITY_COOLDOWN_MS = 2 * 60 * 60 * 1000;
 const EARLY_LIQUIDITY_CONFIRM_MAX_SECONDS = 150;
 
@@ -711,128 +712,108 @@ export function createEarlyLiquidityAlertEmbed(token, pair, beforeLiquidity, clo
   };
 }
 
+// Confirm a missing pool twice; an API failure is not a liquidity drain.
+function missingPoolEmbed(token, prior, clock) {
+  return {
+    title: '⚠️ Possible liquidity removal · Pool missing',
+    description: [
+      '**' + safeText(token.symbol || token.address,24) + '** · ' + safeText(token.chain,16).toUpperCase(),
+      'Previously monitored pool: ' + prior[0],
+      'Last known liquidity: **' + formatCompact(prior[1],{usd:true}) + '**',
+      'Pool absent from two consecutive successful DEX Screener responses.',
+      'Liquidity is unknown; pool migration or indexing issues are possible.',
+    ].join('\n'),
+    color: 0xef4444,
+    footer: { text: 'Possible liquidity removal · Not proof of fraud · DEX Screener sampled data' },
+    timestamp: clock.toISOString(),
+  };
+}
+
 export async function updateRugWatch(client, store, entries, { now, persist = true } = {}) {
   const channelId = store.config.rugChannelId;
   if (!channelId) return { rugAlerts: 0, earlyLiquidityAlerts: 0, rugEnabled: false };
   const clock = typeof now === 'function' ? now() : new Date();
-  const ts = Math.floor(clock.getTime() / 1000);
-  let rugAlerts = 0, earlyLiquidityAlerts = 0, changed = false;
-  for (const { token, pair } of entries) {
+  const ts = Math.floor(clock.getTime()/1000);
+  let rugAlerts=0, earlyLiquidityAlerts=0, changed=false;
+  for (const { token, pair, previousRugPair, poolDataAvailable, error } of entries) {
     const prior = Array.isArray(token.r) ? token.r : null;
-    if (!pair) {
-      // A missing/API-failed reading must break an early-warning confirmation.
-      if (Number(prior?.[5]) > 0) {
-        token.r = [...prior.slice(0, 5), 0, Number(prior?.[6]) || 0];
-        changed = true;
+    const lastRugAt = Number(prior?.[4]) || 0, earlyAt = Number(prior?.[6]) || 0;
+    const oldLiquidity=Number(prior?.[1]), oldPrice=Number(prior?.[2]);
+    const age=ts-(Number(prior?.[3])||0);
+    const healthy=oldLiquidity>=RUG_MIN_BASE_LIQUIDITY_USD && Number.isFinite(oldPrice) && oldPrice>0;
+    const recent=Boolean(prior && age>0 && age<=RUG_MAX_SAMPLE_GAP_MS/1000);
+    const cooldown=lastRugAt>0 && ts-lastRugAt<RUG_ALERT_COOLDOWN_MS/1000;
+    const key=poolKey(pair), same=Boolean(key && key===prior?.[0]);
+    const liq=pair?.liquidity?.usd==null?NaN:Number(pair.liquidity.usd),price=Number(pair?.priceUsd);
+    const valid=Boolean(key && Number.isFinite(liq) && liq>=0 && Number.isFinite(price) && price>0);
+    const baseline=(rugAt=lastRugAt,warnAt=earlyAt)=>{
+      if (valid) { token.r=[key,Math.round(liq*100)/100,Number(price.toPrecision(9)),ts,rugAt,0,warnAt]; changed=true; }
+      else if (prior) { token.r=[prior[0],0,oldPrice,ts,rugAt,0,warnAt]; changed=true; }
+    };
+    const pending=(value=0,warnAt=earlyAt)=>{
+      if (prior && (Number(prior[5]||0)!==value || warnAt!==earlyAt)) {
+        token.r=[...prior.slice(0,5),value,warnAt]; changed=true;
       }
+    };
+    if (error) { pending(); continue; }
+    if (!recent || !healthy) { if(valid) baseline(); else pending(); continue; }
+    // Check the old pool against its own baseline before accepting a new main pool.
+    const observed=same?pair:previousRugPair;
+    if (!observed) {
+      if (!poolDataAvailable) { if(valid) baseline(); else pending(); continue; }
+      if (cooldown) { baseline(); continue; }
+      const p=Number(prior[5])||0, elapsed=ts+p;
+      if (p<0 && elapsed>=30 && elapsed<=EARLY_LIQUIDITY_CONFIRM_MAX_SECONDS) {
+        if (rugAlerts+earlyLiquidityAlerts>=RUG_MAX_ALERTS_PER_REFRESH) continue;
+        try {
+          await client.request('/channels/'+channelId+'/messages',{
+            method:'POST',body:{embeds:[missingPoolEmbed(token,prior,clock)],allowed_mentions:{parse:[]}},
+          });
+          rugAlerts++; baseline(ts);
+          console.info('[tracker:rug:missing] token=',token.address,'pool=',prior[0],'previousLiquidity=',oldLiquidity);
+        } catch(e) { console.error('[tracker:rug] Could not alert for',token.address,e.message); }
+      } else if(p>=0 || elapsed>EARLY_LIQUIDITY_CONFIRM_MAX_SECONDS) pending(-ts);
       continue;
     }
-    const liquidity = pair.liquidity?.usd == null ? NaN : Number(pair.liquidity.usd);
-    const price = pair.priceUsd == null ? NaN : Number(pair.priceUsd);
-    const key = poolKey(pair);
-    if (!key || !Number.isFinite(liquidity) || liquidity < 0 ||
-        !Number.isFinite(price) || price <= 0) {
-      if (Number(prior?.[5]) > 0) {
-        token.r = [...prior.slice(0, 5), 0, Number(prior?.[6]) || 0];
-        changed = true;
-      }
-      continue; // Invalid sample must interrupt a two-reading confirmation.
-    }
-    // Compact persisted sample:
-    // [pool, baselineLiquidity, baselinePrice, sampledAt, rugAlertAt,
-    //  pendingEarlyWarningAt, lastEarlyWarningAt].
-    const lastRugAt = Number(prior?.[4]) || 0;
-    const earlyAt = Number(prior?.[6]) || 0;
-    const oldLiquidity = Number(prior?.[1]);
-    const oldPrice = Number(prior?.[2]);
-    const age = ts - (Number(prior?.[3]) || 0);
-    // The current pool is always the highest-liquidity market from the DEX
-    // response. On a pool switch, never compare it to the prior pool's
-    // liquidity or price; the new pool must first establish its own baseline.
-    const recent = prior?.[0] === key && age > 0 && age <= RUG_MAX_SAMPLE_GAP_MS / 1000;
-    const healthy = oldLiquidity >= RUG_MIN_BASE_LIQUIDITY_USD &&
-      Number.isFinite(oldPrice) && oldPrice > 0;
-    const candidate = [key, Math.round(liquidity * 100) / 100,
-      Number(price.toPrecision(9)), ts, lastRugAt, 0, earlyAt];
-    if (!recent) {
-      token.r = candidate;
-      changed = true;
-      continue;
-    }
-    if (!healthy) {
-      if (liquidity >= RUG_MIN_BASE_LIQUIDITY_USD && liquidity > oldLiquidity * 1.25) {
-        token.r = candidate;
-        changed = true;
-      } else if (Number(prior?.[5]) > 0) {
-        token.r = [...prior.slice(0, 5), 0, earlyAt];
-        changed = true;
-      }
-      continue;
-    }
-    const liquidityDrop = 1 - liquidity / oldLiquidity;
-    const priceDrop = 1 - price / oldPrice;
-    const critical = liquidityDrop >= 0.95 ||
-      (liquidityDrop >= 0.70 && priceDrop >= 0.50);
-    const rugCooldown = lastRugAt > 0 && clock.getTime() - lastRugAt * 1000 < RUG_ALERT_COOLDOWN_MS;
-    let confirmedRugAt = lastRugAt;
-    if (critical && !rugCooldown) {
-      if (rugAlerts >= RUG_MAX_ALERTS_PER_REFRESH) continue;
+    const current=observed.liquidity?.usd==null?NaN:Number(observed.liquidity.usd);
+    if (!Number.isFinite(current) || current<0) { pending(); continue; }
+    const drop=(1-current/oldLiquidity)*100;
+    if (drop>=60-1e-9) {
+      if (cooldown) { if(valid) baseline(); else pending(); continue; }
+      if (rugAlerts+earlyLiquidityAlerts>=RUG_MAX_ALERTS_PER_REFRESH) continue;
       try {
-        await client.request('/channels/' + channelId + '/messages', {
-          method: 'POST', body: {
-            embeds: [createRugAlertEmbed(token, pair, oldLiquidity, oldPrice, clock)],
-            allowed_mentions: { parse: [] },
-          },
+        await client.request('/channels/'+channelId+'/messages',{
+          method:'POST',body:{embeds:[createRugAlertEmbed(token,observed,oldLiquidity,oldPrice,clock)],allowed_mentions:{parse:[]}},
         });
-        confirmedRugAt = ts;
         rugAlerts++;
-      } catch (error) {
-        console.error('[tracker:rug] Could not alert for', token.chain, error.message);
-        continue; // keep old baseline so the next refresh can retry
-      }
+        if(valid) baseline(ts);
+        else { token.r=[prior[0],current,oldPrice,ts,ts,0,earlyAt]; changed=true; }
+        console.info('[tracker:rug:published] token=',token.address,'pool=',observed.pairAddress,
+          'previousLiquidity=',oldLiquidity,'liquidity=',current,'dropPct=',drop);
+      } catch(e) { console.error('[tracker:rug] Could not alert for',token.address,e.message); }
+      continue;
     }
-    // Critical conditions always take precedence over an early warning.
-    let pendingAt = critical ? 0 : Number(prior?.[5]) || 0;
-    let notifiedEarlyAt = earlyAt;
-    const earlyCondition = !critical && liquidityDrop >= EARLY_LIQUIDITY_DROP_PCT / 100;
-    const earlyCooldown = earlyAt > 0 && clock.getTime() - earlyAt * 1000 < EARLY_LIQUIDITY_COOLDOWN_MS;
-    if (earlyCondition && !earlyCooldown) {
-      const elapsed = ts - pendingAt;
-      if (pendingAt > 0 && elapsed >= 30 && elapsed <= EARLY_LIQUIDITY_CONFIRM_MAX_SECONDS) {
-        if (rugAlerts + earlyLiquidityAlerts < RUG_MAX_ALERTS_PER_REFRESH) {
-          try {
-            await client.request('/channels/' + channelId + '/messages', {
-              method: 'POST', body: {
-                embeds: [createEarlyLiquidityAlertEmbed(token, pair, oldLiquidity, clock)],
-                allowed_mentions: { parse: [] },
-              },
-            });
-            earlyLiquidityAlerts++;
-            notifiedEarlyAt = ts;
-            pendingAt = 0;
-          } catch (error) {
-            console.error('[tracker:liquidity] Could not post early warning for', token.chain, error.message);
-            // Hold the baseline; a further valid reading can retry.
-          }
-        }
-      } else if (!pendingAt || elapsed > EARLY_LIQUIDITY_CONFIRM_MAX_SECONDS) {
-        pendingAt = ts;
-      }
-    } else {
-      pendingAt = 0;
+    const earlyCooldown=earlyAt>0 && ts-earlyAt<EARLY_LIQUIDITY_COOLDOWN_MS/1000;
+    if (drop>=EARLY_LIQUIDITY_DROP_PCT-1e-9 && !earlyCooldown) {
+      const p=Number(prior[5])||0, elapsed=ts-p;
+      if(p>0 && elapsed>=30 && elapsed<=EARLY_LIQUIDITY_CONFIRM_MAX_SECONDS) {
+        if(rugAlerts+earlyLiquidityAlerts>=RUG_MAX_ALERTS_PER_REFRESH) continue;
+        try {
+          await client.request('/channels/'+channelId+'/messages',{
+            method:'POST',body:{embeds:[createEarlyLiquidityAlertEmbed(token,observed,oldLiquidity,clock)],allowed_mentions:{parse:[]}},
+          });
+          earlyLiquidityAlerts++;
+          if(!same && valid) baseline(lastRugAt,ts); else pending(0,ts);
+          console.info('[tracker:liquidity:published] token=',token.address,'pool=',observed.pairAddress,
+            'previousLiquidity=',oldLiquidity,'liquidity=',current,'dropPct=',drop);
+        } catch(e) { console.error('[tracker:liquidity] Could not post early warning for',token.address,e.message); }
+      } else if(p<=0 || elapsed>EARLY_LIQUIDITY_CONFIRM_MAX_SECONDS) pending(ts);
+      continue;
     }
-    if (critical || liquidity > oldLiquidity * 1.25) {
-      token.r = [candidate[0], candidate[1], candidate[2], candidate[3],
-        confirmedRugAt, 0, notifiedEarlyAt];
-      changed = true;
-    } else if (pendingAt !== (Number(prior?.[5]) || 0) ||
-               notifiedEarlyAt !== earlyAt) {
-      token.r = [...prior.slice(0, 4), confirmedRugAt, pendingAt, notifiedEarlyAt];
-      changed = true;
-    }
+    if(valid && (!same || liq>oldLiquidity*1.25)) baseline(); else pending();
   }
-  if (changed && persist) await saveStore(client, store);
-  return { rugAlerts, earlyLiquidityAlerts, rugEnabled: true };
+  if(changed && persist) await saveStore(client,store);
+  return {rugAlerts,earlyLiquidityAlerts,rugEnabled:true};
 }
 
 // DEX Screener reports rolling price changes and buy/sell transaction counts.
@@ -841,9 +822,9 @@ export async function updateRugWatch(client, store, entries, { now, persist = tr
 export const SELLOFF_ALERT_COOLDOWN_MS = 60 * 60 * 1000;
 const SELLOFF_MAX_ALERTS_PER_REFRESH = 5;
 export const SELLOFF_RULES = Object.freeze({
-  m5: { minPriceDropPct: 20, minTransactions: 20, minSellBuyRatio: 2 },
-  h1: { minPriceDropPct: 35, minTransactions: 50, minSellBuyRatio: 2 },
-  h6: { minPriceDropPct: 45, minTransactions: 100, minSellBuyRatio: 1.5 },
+  m5: { minPriceDropPct: 15, minTransactions: 3 },
+  h1: { minPriceDropPct: 25, minTransactions: 5 },
+  h6: { minPriceDropPct: 40, minTransactions: 10 },
 });
 
 export function detectLargeSelloff(pair) {
@@ -853,16 +834,15 @@ export function detectLargeSelloff(pair) {
     const change = pair.priceChange?.[window];
     const buysRaw = pair.txns?.[window]?.buys;
     const sellsRaw = pair.txns?.[window]?.sells;
-    // No detection when market/transaction data is missing or malformed.
-    if (change === null || change === undefined ||
-        buysRaw === null || buysRaw === undefined ||
-        sellsRaw === null || sellsRaw === undefined) continue;
-    const priceChange = Number(change), buys = Number(buysRaw), sells = Number(sellsRaw);
-    if (!Number.isFinite(priceChange) || !Number.isSafeInteger(buys) ||
-        !Number.isSafeInteger(sells) || buys < 0 || sells < 0) continue;
-    if (priceChange > -rule.minPriceDropPct || buys + sells < rule.minTransactions ||
-        sells < rule.minSellBuyRatio * buys || sells === 0) continue;
-    return { window, priceChange, buys, sells };
+    if(change==null || !Number.isFinite(Number(change))) continue;
+    const priceChange=Number(change), buys=buysRaw==null?NaN:Number(buysRaw),
+      sells=sellsRaw==null?NaN:Number(sellsRaw);
+    const valid=Number.isSafeInteger(buys)&&Number.isSafeInteger(sells)&&buys>=0&&sells>=0;
+    // A single large trade can crash the market; extreme 5m drops need no count gate.
+    if(window==='m5' && priceChange<=-25)
+      return {window,priceChange,buys:valid?buys:null,sells:valid?sells:null};
+    if(!valid || priceChange>-rule.minPriceDropPct || buys+sells<rule.minTransactions || sells===0) continue;
+    return {window,priceChange,buys,sells};
   }
   return null;
 }
@@ -873,14 +853,14 @@ export function createSelloffAlertEmbed(token, pair, signal, clock = new Date())
   const chart = dexChartUrl(pair);
   const tick = String.fromCharCode(96);
   const period = signal.window === 'm5' ? '5 minutes' : signal.window === 'h1' ? '1 hour' : '6 hours';
-  const ratio = signal.buys > 0 ? (signal.sells / signal.buys).toFixed(2) + '×' : 'No buys';
+  const ratio = signal.buys == null || signal.sells == null ? 'Unavailable' : signal.buys > 0 ? (signal.sells / signal.buys).toFixed(2) + '×' : 'No buys';
   return {
     title: signal.window === 'h6' ? '🟥 Slow Bleed Detected' : '🟥 Large Selloff Detected',
     description: [
       '**' + symbol + '** · ' + chain,
       'Price change (' + period + '): **' + signal.priceChange.toFixed(2) + '%**',
-      'Buys: **' + signal.buys.toLocaleString('en-US') +
-        '** · Sells: **' + signal.sells.toLocaleString('en-US') + '**',
+      'Buys: **' + (signal.buys?.toLocaleString('en-US') ?? 'Unavailable') +
+        '** · Sells: **' + (signal.sells?.toLocaleString('en-US') ?? 'Unavailable') + '**',
       'Sell-to-buy transaction ratio: **' + ratio + '**',
       'Price: **' + formatPrice(pair?.priceUsd) + '** · Liq ' +
         formatCompact(pair?.liquidity?.usd, { usd: true }),
@@ -911,6 +891,7 @@ export async function updateLargeSelloffs(client, store, entries, { now, persist
         body: { embeds: [createSelloffAlertEmbed(token, pair, signal, clock)],
           allowed_mentions: { parse: [] } },
       });
+      console.info('[tracker:selloff:published] token=',token.address,'pool=',pair.pairAddress,'window=',signal.window,'priceChange=',signal.priceChange,'buys=',signal.buys,'sells=',signal.sells);
       token.s = timestamp; // Compact per-token cooldown; persists in private store.
       changed = true;
       alerts++;
@@ -1049,8 +1030,7 @@ export function buildAlertDiagnostics(token, pair, config, clock = new Date(), l
   const livePrice = Number(pair?.priceUsd);
   const priceDrop = drop != null && historicalPrice > 0 && Number.isFinite(livePrice)
     ? (1 - livePrice / historicalPrice) * 100 : null;
-  const meetsCritical = drop !== null && (drop >= 95 ||
-    (drop >= 70 && priceDrop !== null && priceDrop >= 50));
+  const meetsCritical = drop !== null && drop >= 60;
   const meetsEarly = drop !== null && !meetsCritical && drop >= EARLY_LIQUIDITY_DROP_PCT;
   const athNotificationBaseline = Math.max(Number(token.a) || Number(token.h) || 0,
     Number(token.b) || 0);
@@ -1078,7 +1058,7 @@ export function buildAlertDiagnostics(token, pair, config, clock = new Date(), l
           meetsEarly ? ' · early-warning threshold met' : ' · below warning thresholds') +
         (criticalCooldown ? ' · critical cooldown' : '') +
         (earlyCooldown ? ' · early-warning cooldown' : '') +
-        (before[5] ? ' · confirmation pending' : '')),
+        (before[5] > 0 ? ' · confirmation pending' : before[5] < 0 ? ' · previous pool missing, confirmation pending' : '')),
     ...(Array.isArray(token.y) && token.y.length >= 3 && Number(token.t) > 0 ?
       ['Last ATH source: <t:' + Number(token.t) + ':f> · pool ' +
         String.fromCharCode(96) + safeText(String(token.y[0]), 24) + String.fromCharCode(96) +

@@ -331,23 +331,23 @@ test('pool migration: selloff follows new highest-liquidity pool immediately and
  assert.equal(first[0].pair,first[0].athPair);
  const rug=await updateRugWatch(fx.client,fx.store,first,clock(37));
  const sell=await updateLargeSelloffs(fx.client,fx.store,first,clock(37));
- assert.equal(rug.rugAlerts,0,'old pool losing liquidity is NOT compared against new pool');
+ assert.equal(rug.rugAlerts,1,'old pool is compared to its own baseline before switching');
  assert.equal(rug.earlyLiquidityAlerts,0);
  assert.equal(sell.selloffAlerts,1,'new main-pool selling pressure triggers selloff');
  assert.equal(tracked.r[0],'new-pool');
  assert.equal(tracked.r[1],30000);
  assert.equal(tracked.r[3],Math.floor(Date.UTC(2026,11,2,6,37,0)/1000));
- assert.deepEqual(fx.messages.map(x=>x.path),['/channels/'+SELL+'/messages']);
+ assert.deepEqual(fx.messages.map(x=>x.path),['/channels/'+RUG+'/messages','/channels/'+SELL+'/messages']);
  const drainingNew=market({pool:'new-pool',liq:1200,price:.00006,mc:60000,
    m5:-28,buys:5,sells:25});
  const oldNow=market({pool:'old-pool',liq:700,price:.00003,mc:30000});
  const second=await fetchAllPairs([tracked],fetcherFor([oldNow,drainingNew]));
  assert.equal(second[0].pair.pairAddress,'new-pool');
  const detected=await updateRugWatch(fx.client,fx.store,second,clock(38));
- assert.equal(detected.rugAlerts,1,'real collapse in the new pool triggers rug alert');
+ assert.equal(detected.rugAlerts,0,'one-hour per-token cooldown suppresses repeat');
  assert.equal(calls,2,'one DEX request per minute across rug/selloff/ATH selection');
  assert.deepEqual(fx.messages.map(x=>x.path),
-   ['/channels/'+SELL+'/messages','/channels/'+RUG+'/messages']);
+   ['/channels/'+RUG+'/messages','/channels/'+SELL+'/messages']);
 });
 
 test('main-pool selection is shared by ATH, rug, selloff, and dashboard entries',async()=>{
