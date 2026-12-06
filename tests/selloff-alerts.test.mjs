@@ -212,3 +212,44 @@ test('sampled anchors round-trip in the same private message at full token capac
   assert.ok(body.content.length<=2000);
   assert.deepEqual(parseConfig(body),config);
 });
+
+test('staggered backup retains 5-minute price evidence when the older high expires',async()=>{
+  const f=fixture();
+  await seed(f,0,.00002);
+  for(let m=1;m<=5;m++)await seed(f,m,.000019);
+  assert.equal(f.messages.length,0);
+  await seed(f,6,.000015);
+  assert.equal(f.messages.length,1);
+  assert.match(f.messages[0].body.embeds[0].description,/Sampled over/);
+});
+test('staggered 1h/6h references survive primary expiry with actual sampled declines',async()=>{
+  const f=fixture();
+  const price=(p,buys=10,sells=20)=>({...market({m5:0,h1:0}),priceUsd:p,
+    txns:{m5:{buys:0,sells:0},h1:{buys,sells},h6:{buys,sells}}});
+  await updateLargeSelloffs(f.client,f.store,entries(f,price(.00004)),at(0));
+  for(let m=1;m<=60;m++)await updateLargeSelloffs(f.client,f.store,entries(f,price(.000038)),at(m));
+  const result=await updateLargeSelloffs(f.client,f.store,entries(f,price(.000028)),at(61));
+  assert.equal(result.selloffAlerts,1);
+  assert.match(f.messages[0].body.embeds[0].description,/within 1 hour/);
+  const g=fixture();
+  await updateLargeSelloffs(g.client,g.store,entries(g,price(.00004)),at(0));
+  for(let m=1;m<=360;m++)await updateLargeSelloffs(g.client,g.store,entries(g,price(.000038)),at(m));
+  // Suppress the 1h rule so the 6h reference must provide the evidence.
+  const low=price(.000022);low.txns.h1={buys:0,sells:0};
+  assert.equal((await updateLargeSelloffs(g.client,g.store,entries(g,low),at(361))).selloffAlerts,1);
+  assert.match(g.messages[0].body.embeds[0].description,/within 6 hours/);
+});
+test('V2 fixed-size sidecar holds 25 tokens with six price references and rug backup',()=>{
+  const chars='123456789ABCDEFGHJKLMNPQRSTUVWXYZ';
+  const tokens=Array.from({length:25},(_,i)=>{
+    const p='pool-'+i,ts=1795824000,price=Math.fround(.001+i*.00001);
+    return {chain:'solana',address:SOL.slice(0,-1)+chars[i],symbol:'T'+i,p,
+      r:[p,12000,price,ts-800,0,0,0],w:[ts-450,Math.fround(10000+i),price],
+      v:[ts,p,price,ts-240,price,ts-3000,price,ts-20000,price,
+        ts-60,price,ts-1200,price,ts-10000,price]};
+  });
+  const config={version:1,dashboardChannelId:DASH,selloffChannelId:SELLOFF,tokens};
+  const body=createStoragePayload(config);
+  assert.ok(body.content.length<=2000);
+  assert.deepEqual(parseConfig(body),config);
+});

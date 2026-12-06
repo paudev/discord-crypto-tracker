@@ -9,6 +9,8 @@ const READ_HISTORY = 65536n;
 const MANAGE_CHANNELS = 16n;
 const EMBED_COLOR = 0x5865f2;
 const SELL_SAMPLES_MARKER = '||SELL_SAMPLES_V1\n';
+const MARKET_SAMPLES_MARKER = '||MARKET_SAMPLES_V2\n';
+const MARKET_SAMPLE_BYTES = 56;
 
 export function parseConfig(input) {
   const sources = typeof input === 'string' ? [{ text: input, fields: [] }] : [
@@ -77,6 +79,11 @@ export function parseConfig(input) {
               if(typeof row[1]==='string'&&row[1])data.tokens[i].v=row;
             }});
         }catch{/* Invalid history is discarded; never fabricate a decline. */}
+      }
+      if(sidecar.startsWith(MARKET_SAMPLES_MARKER)&&sidecar.endsWith('||')){
+        try{
+          decodeMarketSamples(data,Buffer.from(sidecar.slice(MARKET_SAMPLES_MARKER.length,-2),'base64'));
+        }catch{/* Invalid history is discarded; alert rules rebuild from fresh samples. */}
       }
       return data;
     } catch {
@@ -243,7 +250,61 @@ export async function ensureStore(client, params) {
 
 // Store sampled prices in the otherwise unused content of the existing
 // private message. One Discord write, no extra market calls or messages.
+// Fixed-size sidecar: 56 bytes/token, at most 1,868 base64 characters
+// for 25 tokens. Pool identities are already in the configuration (p/r).
+// Prices and liquidity are float32; timestamps and offsets are integer.
+function encodeMarketSamples(tokens) {
+  const buf=Buffer.alloc(tokens.length*MARKET_SAMPLE_BYTES);
+  for(let i=0;i<tokens.length;i++){
+    const token=tokens[i],v=token.v,w=token.w,o=i*MARKET_SAMPLE_BYTES;
+    if(Array.isArray(v)&&v[1]===token.p&&Number(v[0])>0&&Number(v[2])>0){
+      buf.writeUInt32LE(Number(v[0]),o);
+      buf.writeFloatLE(Number(v[2]),o+4);
+      for(let j=0;j<6;j++){
+        const at=Number(v[3+j*2]),price=Number(v[4+j*2]),delta=Number(v[0])-at;
+        const valid=at>0&&Number.isInteger(delta)&&delta>=0&&delta<65535&&Number.isFinite(price)&&price>0;
+        buf.writeUInt16LE(valid?delta:65535,o+8+j*6);
+        buf.writeFloatLE(valid?price:0,o+10+j*6);
+      }
+    }
+    if(Array.isArray(w)&&token.r?.[0]&&Number(w[0])>0&&Number(w[1])>=0&&Number(w[2])>0){
+      buf.writeUInt32LE(Number(w[0]),o+44);
+      buf.writeFloatLE(Number(w[1]),o+48);
+      buf.writeFloatLE(Number(w[2]),o+52);
+    }
+  }
+  return buf;
+}
+function decodeMarketSamples(data,buf) {
+  if(buf.length!==data.tokens.length*MARKET_SAMPLE_BYTES)return;
+  for(let i=0;i<data.tokens.length;i++){
+    const token=data.tokens[i],o=i*MARKET_SAMPLE_BYTES,ts=buf.readUInt32LE(o),price=buf.readFloatLE(o+4);
+    if(ts&&token.p&&Number.isFinite(price)&&price>0){
+      const v=[ts,token.p,price];
+      for(let j=0;j<6;j++){
+        const delta=buf.readUInt16LE(o+8+j*6),p=buf.readFloatLE(o+10+j*6);
+        v.push(delta!==65535&&Number.isFinite(p)&&p>0?ts-delta:0,
+          delta!==65535&&Number.isFinite(p)&&p>0?p:0);
+      }
+      token.v=v;
+    }
+    const at=buf.readUInt32LE(o+44),liq=buf.readFloatLE(o+48),p=buf.readFloatLE(o+52);
+    if(at&&token.r?.[0]&&Number.isFinite(liq)&&liq>=0&&Number.isFinite(p)&&p>0)token.w=[at,liq,p];
+  }
+}
+
 export function createStoragePayload(config) {
+  if(config.tokens.some(token=>Array.isArray(token.w)||(Array.isArray(token.v)&&token.v.length>9))){
+    const tokens=config.tokens.map(token=>{
+      const {v,w,...rest}=token;
+      if(v&&!rest.p)rest.p=v[1];
+      return rest;
+    });
+    const encoded=encodeMarketSamples(config.tokens.map((token,i)=>({...token,p:tokens[i].p})));
+    const content=MARKET_SAMPLES_MARKER+encoded.toString('base64')+'||';
+    if(content.length>2000)throw new Error('Market samples exceed Discord storage limits.');
+    return {content,embeds:[createStorageEmbed({...config,tokens})],allowed_mentions:{parse:[]}};
+  }
   const rows=config.tokens.map(token=>Array.isArray(token.v)?
     [token.v[0],token.v[1]===token.p?null:token.v[1],...token.v.slice(2)]:null);
   const hasSamples=rows.some(Boolean);
@@ -584,6 +645,9 @@ export async function updateObservedHighs(client, store, entries, { now, persist
       if (token.q) { delete token.q; changed = true; }
       continue;
     }
+    if(channelId&&(!poolKey(pair)||!(Number(pair?.priceUsd)>0)||!Number.isFinite(Number(pair?.priceUsd)))){
+      if(token.q){delete token.q;changed=true;}continue;
+    }
     const previous = Number(token.h);
     if (!Number.isFinite(previous) || previous <= 0) {
       token.h = marketCap;
@@ -628,13 +692,15 @@ export async function updateObservedHighs(client, store, entries, { now, persist
       // wick or a fluctuating bad DEX value restarts verification.
       const stable = firstCap > 0 &&
         marketCap >= firstCap * 0.90 && marketCap <= firstCap * 1.10;
-      const consecutive = Boolean(pending && pending[1] === key && stable &&
+      const firstPrice=Number(pending?.[5]);
+      const ratioStable=firstPrice>0&&firstCap>0&&Math.abs((marketCap/price)/(firstCap/firstPrice)-1)<=0.20;
+      const consecutive = Boolean(pending && pending[1] === key && stable && ratioStable &&
         elapsed >= 30 && elapsed <= 150 && ts - Number(pending[0]) <= 360);
       const checks = consecutive ? (Number(pending[3]) || 1) + 1 : 1;
       if (checks < 3) {
         token.q = consecutive
-          ? [pending[0], key, firstCap, checks, ts]
-          : [ts, key, marketCap, 1, ts];
+          ? [pending[0], key, firstCap, checks, ts, firstPrice]
+          : [ts, key, marketCap, 1, ts, price];
         changed = true;
         continue; // A pending sample never changes token.h or posts.
       }
@@ -685,7 +751,7 @@ export const RUG_ALERT_COOLDOWN_MS = 60 * 60 * 1000;
 const RUG_MAX_SAMPLE_GAP_MS = 15 * 60 * 1000;
 const RUG_MAX_ALERTS_PER_REFRESH = 5;
 
-export function createRugAlertEmbed(token, pair, beforeLiquidity, beforePrice, clock = new Date()) {
+export function createRugAlertEmbed(token, pair, beforeLiquidity, beforePrice, clock = new Date(), elapsed = null) {
   const nowLiquidity = Number(pair.liquidity?.usd);
   const nowPrice = Number(pair.priceUsd);
   const liqDrop = (1 - nowLiquidity / beforeLiquidity) * 100;
@@ -697,8 +763,9 @@ export function createRugAlertEmbed(token, pair, beforeLiquidity, beforePrice, c
     title: '⚠️ Suspected rug · Liquidity collapse',
     description: [
       '**' + symbol + '** · ' + safeText(token.chain, 16).toUpperCase(),
-      'Liquidity: **' + formatCompact(beforeLiquidity, { usd: true }) + '** → **' +
+      'Liquidity (USD): **' + formatCompact(beforeLiquidity, { usd: true }) + '** → **' +
         formatCompact(nowLiquidity, { usd: true }) + '** (🟥 -' + liqDrop.toFixed(1) + '%)',
+      ...(elapsed!=null?['Sampled over **'+(elapsed/60).toFixed(1)+' min** from the same pool.']:[]),
       ...(liqDrop >= 90 ? ['**Severe liquidity collapse (≥90%)**'] : []),
       'Price: **' + formatPrice(beforePrice) + '** → **' +
         (priceDrop === null ? 'Unavailable**' : formatPrice(nowPrice) + '** (' + (priceDrop > 0 ? '🟥 -' : '+') + Math.abs(priceDrop).toFixed(1) + '%)'),
@@ -715,7 +782,7 @@ export const EARLY_LIQUIDITY_DROP_PCT = 30;
 export const EARLY_LIQUIDITY_COOLDOWN_MS = 2 * 60 * 60 * 1000;
 const EARLY_LIQUIDITY_CONFIRM_MAX_SECONDS = 150;
 
-export function createEarlyLiquidityAlertEmbed(token, pair, beforeLiquidity, clock = new Date()) {
+export function createEarlyLiquidityAlertEmbed(token, pair, beforeLiquidity, clock = new Date(), elapsed = null) {
   const nowLiquidity = Number(pair.liquidity?.usd);
   const dropPct = (1 - nowLiquidity / beforeLiquidity) * 100;
   const symbol = safeText(pair.baseToken?.symbol || token.symbol, 24) || 'Unknown token';
@@ -729,6 +796,7 @@ export function createEarlyLiquidityAlertEmbed(token, pair, beforeLiquidity, clo
         '** → **' + formatCompact(nowLiquidity, { usd: true }) +
         '** (🟥 -' + dropPct.toFixed(1) + '%)',
       'Price: **' + formatPrice(pair.priceUsd) + '**',
+      ...(elapsed!=null?['Sampled over **'+(elapsed/60).toFixed(1)+' min** from the same pool.']:[]),
       'Confirmed in two consecutive valid market readings from the same pool.',
       (chart ? '[View chart](' + chart + ') · ' : '') +
         'CA ' + tick + shortAddress(token.address) + tick,
@@ -748,12 +816,22 @@ function missingPoolEmbed(token, prior, clock) {
       'Previously monitored pool: ' + prior[0],
       'Last known liquidity: **' + formatCompact(prior[1],{usd:true}) + '**',
       'Pool absent from two consecutive successful DEX Screener responses.',
-      'Liquidity is unknown; pool migration or indexing issues are possible.',
+      'Liquidity is unknown; pool migration or incomplete API indexing is possible.',
     ].join('\n'),
     color: 0xef4444,
     footer: { text: 'Possible liquidity removal · Not proof of fraud · DEX Screener sampled data' },
     timestamp: clock.toISOString(),
   };
+}
+
+function rugReference(token,ts) {
+  const r=Array.isArray(token.r)?token.r:null,w=token.w;
+  if(r&&ts-Number(r[3])>RUG_MAX_SAMPLE_GAP_MS/1000&&Array.isArray(w)&&
+    Number(w[0])>Number(r[3])&&ts-Number(w[0])>=0&&
+    ts-Number(w[0])<=RUG_MAX_SAMPLE_GAP_MS/1000&&
+    Number(w[1])>=RUG_MIN_BASE_LIQUIDITY_USD&&Number(w[2])>0)
+    return [r[0],w[1],w[2],w[0],r[4]||0,0,r[6]||0];
+  return r;
 }
 
 export async function updateRugWatch(client, store, entries, { now, persist = true } = {}) {
@@ -763,7 +841,8 @@ export async function updateRugWatch(client, store, entries, { now, persist = tr
   const ts = Math.floor(clock.getTime()/1000);
   let rugAlerts=0, earlyLiquidityAlerts=0, changed=false;
   for (const { token, pair, previousRugPair, poolDataAvailable, error } of entries) {
-    const prior = Array.isArray(token.r) ? token.r : null;
+    const prior=rugReference(token,ts);
+    if(prior&&prior!==token.r){token.r=prior;delete token.w;changed=true;}
     const lastRugAt = Number(prior?.[4]) || 0, earlyAt = Number(prior?.[6]) || 0;
     const oldLiquidity=Number(prior?.[1]), oldPrice=Number(prior?.[2]);
     const age=ts-(Number(prior?.[3])||0);
@@ -774,6 +853,7 @@ export async function updateRugWatch(client, store, entries, { now, persist = tr
     const liq=pair?.liquidity?.usd==null?NaN:Number(pair.liquidity.usd),price=Number(pair?.priceUsd);
     const valid=Boolean(key && Number.isFinite(liq) && liq>=0 && Number.isFinite(price) && price>0);
     const baseline=(rugAt=lastRugAt,warnAt=earlyAt)=>{
+      delete token.w;
       if (valid) { token.r=[key,Math.round(liq*100)/100,Number(price.toPrecision(9)),ts,rugAt,0,warnAt]; changed=true; }
       else if (prior) { token.r=[prior[0],0,oldPrice,ts,rugAt,0,warnAt]; changed=true; }
     };
@@ -783,6 +863,7 @@ export async function updateRugWatch(client, store, entries, { now, persist = tr
       }
     };
     if (error) { pending(); continue; }
+    if(prior&&age<=0)continue;
     if (!recent || !healthy) { if(valid) baseline(); else pending(); continue; }
     // Check the old pool against its own baseline before accepting a new main pool.
     const observed=same?pair:previousRugPair;
@@ -804,30 +885,35 @@ export async function updateRugWatch(client, store, entries, { now, persist = tr
     }
     const current=observed.liquidity?.usd==null?NaN:Number(observed.liquidity.usd);
     if (!Number.isFinite(current) || current<0) { pending(); continue; }
+    // Stagger a second valid liquidity reference halfway through the 15m
+    // window. This retains a recent high through primary-anchor expiry.
+    if(same&&valid&&age>=450&&(!token.w||liq>=Number(token.w[1]))){
+      token.w=[ts,Math.fround(liq),Math.fround(price)];changed=true;
+    }
     const drop=(1-current/oldLiquidity)*100;
-    if (drop>=60-1e-9) {
+    if (drop>=60-0.00001) {
       if (cooldown) { if(valid) baseline(); else pending(); continue; }
       if (rugAlerts+earlyLiquidityAlerts>=RUG_MAX_ALERTS_PER_REFRESH) continue;
       try {
         await client.request('/channels/'+channelId+'/messages',{
-          method:'POST',body:{embeds:[createRugAlertEmbed(token,observed,oldLiquidity,oldPrice,clock)],allowed_mentions:{parse:[]}},
+          method:'POST',body:{embeds:[createRugAlertEmbed(token,observed,oldLiquidity,oldPrice,clock,age)],allowed_mentions:{parse:[]}},
         });
         rugAlerts++;
         if(valid) baseline(ts);
-        else { token.r=[prior[0],current,oldPrice,ts,ts,0,earlyAt]; changed=true; }
+        else { token.r=[prior[0],current,oldPrice,ts,ts,0,earlyAt]; delete token.w;changed=true; }
         console.info('[tracker:rug:published] token=',token.address,'pool=',observed.pairAddress,
           'previousLiquidity=',oldLiquidity,'liquidity=',current,'dropPct=',drop);
       } catch(e) { console.error('[tracker:rug] Could not alert for',token.address,e.message); }
       continue;
     }
     const earlyCooldown=earlyAt>0 && ts-earlyAt<EARLY_LIQUIDITY_COOLDOWN_MS/1000;
-    if (drop>=EARLY_LIQUIDITY_DROP_PCT-1e-9 && !earlyCooldown) {
+    if (drop>=EARLY_LIQUIDITY_DROP_PCT-0.00001 && !earlyCooldown) {
       const p=Number(prior[5])||0, elapsed=ts-p;
       if(p>0 && elapsed>=30 && elapsed<=EARLY_LIQUIDITY_CONFIRM_MAX_SECONDS) {
         if(rugAlerts+earlyLiquidityAlerts>=RUG_MAX_ALERTS_PER_REFRESH) continue;
         try {
           await client.request('/channels/'+channelId+'/messages',{
-            method:'POST',body:{embeds:[createEarlyLiquidityAlertEmbed(token,observed,oldLiquidity,clock)],allowed_mentions:{parse:[]}},
+            method:'POST',body:{embeds:[createEarlyLiquidityAlertEmbed(token,observed,oldLiquidity,clock,age)],allowed_mentions:{parse:[]}},
           });
           earlyLiquidityAlerts++;
           if(!same && valid) baseline(lastRugAt,ts); else pending(0,ts);
@@ -837,7 +923,7 @@ export async function updateRugWatch(client, store, entries, { now, persist = tr
       } else if(p<=0 || elapsed>EARLY_LIQUIDITY_CONFIRM_MAX_SECONDS) pending(ts);
       continue;
     }
-    if(valid && (!same || liq>oldLiquidity*1.25)) baseline(); else pending();
+    if(valid&&(!same||liq>=oldLiquidity))baseline();else pending();
   }
   if(changed && persist) await saveStore(client,store);
   return {rugAlerts,earlyLiquidityAlerts,rugEnabled:true};
@@ -863,10 +949,23 @@ const SELL_MAX_SAMPLE_GAP=150;
 function selloffAnchors(token,pair,ts) {
   const v=token.v,key=poolKey(pair),price=Number(pair?.priceUsd);
   if(!key||!Number.isFinite(price)||price<=0)return null;
-  const valid=Array.isArray(v)&&v.length===9&&v[1]===key&&
+  const valid=Array.isArray(v)&&v.length>=9&&v[1]===key&&
     ts>Number(v[0])&&ts-Number(v[0])<=SELL_MAX_SAMPLE_GAP&&
     Number.isFinite(Number(v[2]))&&Number(v[2])>0;
   return {key,price,v:valid?v:null};
+}
+
+// Keep a second, staggered high in each window. When the oldest high
+// expires the newer anchor survives, instead of throwing away the decline.
+function priceCandidates(v,i,ts) {
+  if(!v)return [];
+  const duration=SELL_DURATIONS[i];
+  return [[Number(v[3+i*2]),Number(v[4+i*2])],
+    [Number(v[9+i*2]),Number(v[10+i*2])],[Number(v[0]),Number(v[2])]]
+    .filter(([at,p])=>at>0&&ts>=at&&ts-at<=duration&&Number.isFinite(p)&&p>0);
+}
+function highestSample(rows) {
+  return rows.reduce((best,row)=>!best||row[1]>best[1]||(row[1]===best[1]&&row[0]>best[0])?row:best,null);
 }
 
 export function sampledSelloffChanges(token,pair,clock=new Date()) {
@@ -875,12 +974,11 @@ export function sampledSelloffChanges(token,pair,clock=new Date()) {
   if(!state?.v)return {changes,evidence};
   const {price,v}=state;
   for(let i=0;i<SELL_WINDOWS.length;i++){
-    let at=Number(v[3+i*2]),before=Number(v[4+i*2]);
-    if(!Number.isFinite(before)||before<=0||ts-at>SELL_DURATIONS[i]||at>=ts||at<=0){
-      at=Number(v[0]);before=Number(v[2]);
-    }
-    const elapsed=ts-at;
-    if(elapsed<30||elapsed>SELL_DURATIONS[i]||(i>0&&elapsed<=SELL_DURATIONS[i-1]))continue;
+    const rows=priceCandidates(v,i,ts).filter(([at])=>ts-at>=30&&
+      (i===0||ts-at>SELL_DURATIONS[i-1]));
+    const best=highestSample(rows);
+    if(!best)continue;
+    const [at,before]=best,elapsed=ts-at;
     changes[SELL_WINDOWS[i]]=(price/before-1)*100;
     evidence[SELL_WINDOWS[i]]={before,price,elapsed};
   }
@@ -891,17 +989,20 @@ function recordSelloffSample(token,pair,ts) {
   const state=selloffAnchors(token,pair,ts);
   if(!state){if(token.v){delete token.v;return true;}return false;}
   if(Array.isArray(token.v)&&Number(token.v[0])>=ts)return false;
-  const {key,price,v}=state,rounded=Number(price.toPrecision(9));
-  const next=[ts,key,rounded];
+  const {key,price,v}=state,rounded=Math.fround(price);
+  if(!Number.isFinite(rounded)||rounded<=0){if(token.v){delete token.v;return true;}return false;}
+  const next=[ts,key,rounded],backups=[];
   for(let i=0;i<SELL_WINDOWS.length;i++){
-    let at=Number(v?.[3+i*2]),before=Number(v?.[4+i*2]);
-    if(!v||!Number.isFinite(before)||before<=0||ts-at>SELL_DURATIONS[i]||at>=ts||at<=0){
-      at=v?Number(v[0]):ts;before=v?Number(v[2]):rounded;
-    }
-    if(rounded>=before){at=ts;before=rounded;}
-    next.push(at,before);
+    const rows=[...priceCandidates(v,i,ts),[ts,rounded]];
+    const best=highestSample(rows);
+    // Preserve a younger high once the primary is halfway to expiry.
+    const backup=highestSample(rows.filter(([at])=>at>best[0]&&
+      at>=best[0]+SELL_DURATIONS[i]/2));
+    next.push(...best);
+    backups.push(...(backup||[0,0]));
   }
-  token.v=next;
+  token.v=[...next,...backups];
+  token.p=key;
   return true;
 }
 
@@ -926,8 +1027,8 @@ export function detectLargeSelloff(pair,measuredChanges) {
     // A selloff requires reported selling activity. Extreme drops bypass the
     // minimum trade count only, never the requirement for valid sell counts.
     if(!valid || sells===0) continue;
-    if(window==='m5' && priceChange<=-25+1e-9) return {window,priceChange,buys,sells};
-    if(priceChange>-rule.minPriceDropPct+1e-9 || buys+sells<rule.minTransactions) continue;
+    if(window==='m5' && priceChange<=-25+0.00001) return {window,priceChange,buys,sells};
+    if(priceChange>-rule.minPriceDropPct+0.00001 || buys+sells<rule.minTransactions) continue;
     return {window,priceChange,buys,sells};
   }
   return null;
@@ -1078,6 +1179,8 @@ export async function saveRefreshState(client, store) {
           }
           if(Array.isArray(local.v))merged.v=local.v;
           else delete merged.v;
+          if(Array.isArray(local.w)&&local.r?.[0]===merged.r?.[0]&&local.r?.[3]===merged.r?.[3])merged.w=local.w;
+          else delete merged.w;
           if (local.symbol) merged.symbol = local.symbol;
         }
         return merged;
@@ -1113,7 +1216,7 @@ export function buildAlertDiagnostics(token, pair, config, clock = new Date(), l
   const mc = observedMarketCap(pair);
   const athBase = Math.max(Number(token.h) || 0, Number(token.b) || 0);
   const athCooldown = token.t && clock.getTime() - Number(token.t) * 1000 < ATH_ALERT_COOLDOWN_MS;
-  const before = Array.isArray(token.r) ? token.r : [];
+  const before=rugReference(token,Math.floor(clock.getTime()/1000))||[];
   const age = clock.getTime() / 1000 - (Number(before[3]) || 0);
   const samePool = Boolean(pair && before[0] && before[0] === pool);
   const baseline = Number(before[1]);
@@ -1150,6 +1253,7 @@ export function buildAlertDiagnostics(token, pair, config, clock = new Date(), l
       drop.toFixed(1) + '% USD liquidity drop from baseline' +
         (meetsCritical ? ' · CRITICAL threshold met' :
           meetsEarly ? ' · early-warning threshold met' : ' · below warning thresholds') +
+        ' · sampled over '+(age/60).toFixed(1)+'m' +
         (criticalCooldown ? ' · critical cooldown' : '') +
         (earlyCooldown ? ' · early-warning cooldown' : '') +
         (before[5] > 0 ? ' · confirmation pending' : before[5] < 0 ? ' · previous pool missing, confirmation pending' : '')),

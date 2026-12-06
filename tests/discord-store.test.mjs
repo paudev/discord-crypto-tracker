@@ -567,7 +567,7 @@ test('rug-channel, status, preview and off keep warnings in the chosen channel',
     interaction:interaction('rug-status'),client,applicationId:APP,
   });
   assert.match(status,/Suspected rug watch/);
-  assert.match(status,/95%/);
+  assert.match(status,/60%/);
   const preview=await executeTrackerCommand({
     interaction:interaction('rug-preview'),client,applicationId:APP,fetcher:pairResponse,
   });

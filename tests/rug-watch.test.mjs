@@ -229,3 +229,21 @@ test('60% liquidity loss triggers immediately without price drop',async()=>{
   await updateRugWatch(f.client,f.store,sample(t,{liq:10000}),time(0));
   assert.equal((await updateRugWatch(f.client,f.store,sample(t,{liq:4000}),time(1))).rugAlerts,1);
 });
+
+test('stable liquidity refreshes the reference and later drain does not disappear at 15m expiry',async()=>{
+  const f=fixture(),t=f.store.config.tokens[0];
+  const time=m=>({now:()=>new Date(Date.UTC(2026,10,26,0,m))});
+  for(let m=0;m<25;m++)await updateRugWatch(f.client,f.store,sample(t,{liq:10000}),time(m));
+  assert.equal(t.r[3],Math.floor(time(24).now().getTime()/1000));
+  const alert=await updateRugWatch(f.client,f.store,sample(t,{liq:3900}),time(25));
+  assert.equal(alert.rugAlerts,1);
+  assert.match(f.sent[0].embeds[0].description,/Sampled over/);
+});
+test('rug backup reference retains a drain when the older 15-minute reference expires',async()=>{
+  const f=fixture(),t=f.store.config.tokens[0];
+  const time=m=>({now:()=>new Date(Date.UTC(2026,10,26,0,m))});
+  await updateRugWatch(f.client,f.store,sample(t,{liq:10000}),time(0));
+  for(let m=1;m<=15;m++)await updateRugWatch(f.client,f.store,sample(t,{liq:9000-m*50}),time(m));
+  assert.ok(t.w);
+  assert.equal((await updateRugWatch(f.client,f.store,sample(t,{liq:3000}),time(16))).rugAlerts,1);
+});

@@ -233,7 +233,7 @@ export async function executeTrackerCommand({ interaction, client, applicationId
       '\nSlow Bleed: ≥40% in 6h, ≥10 trades' +
       '\nAt least one sell; extreme ≥25% 5m drop needs at least one sell, but no minimum total trades.' +
       '\nCooldown: 60 minutes per token · Previously alerted tokens: ' + last +
-      '\nChecks sampled same-pool prices once per minute; waits for a valid baseline. Buy/sell counts are transactions, not dollar volume.' +
+      '\nChecks sampled same-pool prices once per minute; retains two staggered references per window. Buy/sell counts are transactions, not dollar volume.' +
       '\nThis warns about selling pressure, not proven rug pulls.';
   }
   if (command.name === 'selloff-preview') {
@@ -296,10 +296,10 @@ export async function executeTrackerCommand({ interaction, client, applicationId
       '\nTracked tokens: ' + store.config.tokens.length + '/' + MAX_TOKENS +
       '\nSampled pools: ' + sampled +
       '\nCritical: ≥60% liquidity loss; severe: ≥90%' +
-      '\nSame-pool comparisons ≤15 minutes apart; starting liquidity ≥$5,000' +
+      '\nSame-pool rolling references ≤15 minutes old; starting liquidity ≥$5,000' +
       '\nEarly warning: ≥30% confirmed twice · 2-hour cooldown' +
       '\n1-hour critical cooldown. Previous pool checked on switches; missing pool requires two valid responses. API outages do not alert.' +
-      '\nNot a fraud determination.';
+      '\nMeasured USD liquidity loss can also reflect price changes; not a fraud determination.';
   }
   if (command.name === 'rug-preview') {
     const channelId = optionValue(command, 'target') || store.config.rugChannelId || interaction.channel_id;
@@ -324,7 +324,7 @@ export async function executeTrackerCommand({ interaction, client, applicationId
     // sample. Mark the MESSAGE (not the card) as a simulation so everyone
     // can inspect the real layout without mistaking it for a detected rug.
     const embed = createRugAlertEmbed(found[0], pair,
-      Number(pair.liquidity.usd) * 10, Number(pair.priceUsd) * 4, new Date());
+      Number(pair.liquidity.usd) * 10, Number(pair.priceUsd) * 4, new Date(),60);
     const notice = '⚠️ Preview only — simulated liquidity and price collapse; no real rug detected.';
     try {
       await client.request('/channels/' + channelId + '/messages', {

@@ -352,3 +352,19 @@ test('manually saved higher ATH is respected even when the percent increase is t
   assert.equal(f.store.config.tokens[0].a,185001);
   assert.match(f.posted[0].embeds[0].description,/\$185\.00K/);
 });
+
+test('ATH candidate with inconsistent implied cap/price ratio cannot complete confirmation',async()=>{
+  const f=fixture({baseline:100});
+  for(const [m,p] of [[0,.001],[1,.0005],[2,.001]]){
+    const rows=sample(f.store,120);
+    rows[0].pair.priceUsd=p;
+    await updateObservedHighs(f.client,f.store,rows,at(m));
+  }
+  assert.equal(f.posted.length,0);
+  for(const m of [3,4]){
+    const rows=sample(f.store,120);
+    rows[0].pair.priceUsd=.001;
+    await updateObservedHighs(f.client,f.store,rows,at(m));
+  }
+  assert.equal(f.posted.length,1);
+});
