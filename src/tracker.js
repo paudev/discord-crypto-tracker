@@ -8,6 +8,7 @@ const SEND_MESSAGES = 2048n;
 const READ_HISTORY = 65536n;
 const MANAGE_CHANNELS = 16n;
 const EMBED_COLOR = 0x5865f2;
+const SELL_SAMPLES_MARKER = '||SELL_SAMPLES_V1\n';
 
 export function parseConfig(input) {
   const sources = typeof input === 'string' ? [{ text: input, fields: [] }] : [
@@ -64,6 +65,19 @@ export function parseConfig(input) {
       if (data.rugChannelId != null && !/^\d{16,22}$/.test(data.rugChannelId)) continue;
       if (data.selloffChannelId != null && !/^\d{16,22}$/.test(data.selloffChannelId)) continue;
       if (data.athMinPct != null && (!Number.isFinite(data.athMinPct) || data.athMinPct < 0 || data.athMinPct > 100)) continue;
+      // The same storage message holds the compact sampled-price history.
+      const sidecar=typeof input==='object'?String(input?.content||''):'';
+      if(sidecar.startsWith(SELL_SAMPLES_MARKER)&&sidecar.endsWith('||')){
+        try{
+          const rows=JSON.parse(brotliDecompressSync(Buffer.from(
+            sidecar.slice(SELL_SAMPLES_MARKER.length,-2),'base64'),{maxOutputLength:20000}).toString('utf8'));
+          if(Array.isArray(rows)&&rows.length===data.tokens.length)
+            rows.forEach((row,i)=>{if(Array.isArray(row)&&row.length===9){
+              if(row[1]===null)row[1]=data.tokens[i].p;
+              if(typeof row[1]==='string'&&row[1])data.tokens[i].v=row;
+            }});
+        }catch{/* Invalid history is discarded; never fabricate a decline. */}
+      }
       return data;
     } catch {
       continue;
@@ -227,9 +241,22 @@ export async function ensureStore(client, params) {
   return await loadStore(client, params.guildId) || await createStore(client, params);
 }
 
+// Store sampled prices in the otherwise unused content of the existing
+// private message. One Discord write, no extra market calls or messages.
+export function createStoragePayload(config) {
+  const rows=config.tokens.map(token=>Array.isArray(token.v)?
+    [token.v[0],token.v[1]===token.p?null:token.v[1],...token.v.slice(2)]:null);
+  const hasSamples=rows.some(Boolean);
+  const main=hasSamples?{...config,tokens:config.tokens.map(({v,...token})=>token)}:config;
+  const content=hasSamples?SELL_SAMPLES_MARKER+brotliCompressSync(Buffer.from(JSON.stringify(rows)),
+    {params:{[zlibConstants.BROTLI_PARAM_QUALITY]:9}}).toString('base64')+'||':'';
+  if(content.length>2000)throw new Error('Selloff sample data exceeds Discord storage limits.');
+  return {content,embeds:[createStorageEmbed(main)],allowed_mentions:{parse:[]}};
+}
+
 export async function saveStore(client, store) {
   await client.request(`/channels/${store.configChannelId}/messages/${store.configMessageId}`, {
-    method: 'PATCH', body: { content: '', embeds: [createStorageEmbed(store.config)], allowed_mentions: { parse: [] } },
+    method: 'PATCH', body: createStoragePayload(store.config),
   });
   store.needsMigration = false;
 }
@@ -302,7 +329,7 @@ export async function selectStorageChannel(client, { guildId, targetId, fallback
   const current = existingMessage ? { configChannelId: targetId, configMessageId: existingMessage.id, config } : null;
   if (current) await saveStore(client, current);
   else await client.request(`/channels/${targetId}/messages`, {
-    method: 'POST', body: { content: '', embeds: [createStorageEmbed(config)], allowed_mentions: { parse: [] } },
+    method: 'POST', body: createStoragePayload(config),
   });
   const newTopic = [String(target.topic || '').replace(STORAGE_MARKER, '').trim(), STORAGE_MARKER].filter(Boolean).join(' · ').slice(0, 1024);
   await client.request(`/channels/${targetId}`, { method: 'PATCH', body: { topic: newTopic } });
@@ -827,11 +854,69 @@ export const SELLOFF_RULES = Object.freeze({
   h6: { minPriceDropPct: 40, minTransactions: 10 },
 });
 
-export function detectLargeSelloff(pair) {
+const SELL_WINDOWS=['m5','h1','h6'], SELL_DURATIONS=[300,3600,21600];
+const SELL_MAX_SAMPLE_GAP=150;
+
+// v: [last timestamp, pool key, last price, time/price anchors for 5m,1h,6h].
+// Anchors are actual sampled highs within each horizon, not exact rolling
+// chart percentages. Expired anchors fall back to the last fresh sample.
+function selloffAnchors(token,pair,ts) {
+  const v=token.v,key=poolKey(pair),price=Number(pair?.priceUsd);
+  if(!key||!Number.isFinite(price)||price<=0)return null;
+  const valid=Array.isArray(v)&&v.length===9&&v[1]===key&&
+    ts>Number(v[0])&&ts-Number(v[0])<=SELL_MAX_SAMPLE_GAP&&
+    Number.isFinite(Number(v[2]))&&Number(v[2])>0;
+  return {key,price,v:valid?v:null};
+}
+
+export function sampledSelloffChanges(token,pair,clock=new Date()) {
+  const ts=Math.floor(clock.getTime()/1000),state=selloffAnchors(token,pair,ts);
+  const changes={},evidence={};
+  if(!state?.v)return {changes,evidence};
+  const {price,v}=state;
+  for(let i=0;i<SELL_WINDOWS.length;i++){
+    let at=Number(v[3+i*2]),before=Number(v[4+i*2]);
+    if(!Number.isFinite(before)||before<=0||ts-at>SELL_DURATIONS[i]||at>=ts||at<=0){
+      at=Number(v[0]);before=Number(v[2]);
+    }
+    const elapsed=ts-at;
+    if(elapsed<30||elapsed>SELL_DURATIONS[i]||(i>0&&elapsed<=SELL_DURATIONS[i-1]))continue;
+    changes[SELL_WINDOWS[i]]=(price/before-1)*100;
+    evidence[SELL_WINDOWS[i]]={before,price,elapsed};
+  }
+  return {changes,evidence};
+}
+
+function recordSelloffSample(token,pair,ts) {
+  const state=selloffAnchors(token,pair,ts);
+  if(!state){if(token.v){delete token.v;return true;}return false;}
+  if(Array.isArray(token.v)&&Number(token.v[0])>=ts)return false;
+  const {key,price,v}=state,rounded=Number(price.toPrecision(9));
+  const next=[ts,key,rounded];
+  for(let i=0;i<SELL_WINDOWS.length;i++){
+    let at=Number(v?.[3+i*2]),before=Number(v?.[4+i*2]);
+    if(!v||!Number.isFinite(before)||before<=0||ts-at>SELL_DURATIONS[i]||at>=ts||at<=0){
+      at=v?Number(v[0]):ts;before=v?Number(v[2]):rounded;
+    }
+    if(rounded>=before){at=ts;before=rounded;}
+    next.push(at,before);
+  }
+  token.v=next;
+  return true;
+}
+
+export function detectSampledSelloff(token,pair,clock=new Date()) {
+  const {changes,evidence}=sampledSelloffChanges(token,pair,clock);
+  const signal=detectLargeSelloff(pair,changes);
+  return signal?{...signal,...evidence[signal.window]}:null;
+}
+
+// Only explicit measured changes are eligible. No fallback to API percentages.
+export function detectLargeSelloff(pair,measuredChanges) {
   if (!pair) return null;
   for (const window of ['m5','h1','h6']) {
     const rule = SELLOFF_RULES[window];
-    const change = pair.priceChange?.[window];
+    const change = measuredChanges?.[window];
     const buysRaw = pair.txns?.[window]?.buys;
     const sellsRaw = pair.txns?.[window]?.sells;
     if(change==null || !Number.isFinite(Number(change))) continue;
@@ -841,8 +926,8 @@ export function detectLargeSelloff(pair) {
     // A selloff requires reported selling activity. Extreme drops bypass the
     // minimum trade count only, never the requirement for valid sell counts.
     if(!valid || sells===0) continue;
-    if(window==='m5' && priceChange<=-25) return {window,priceChange,buys,sells};
-    if(priceChange>-rule.minPriceDropPct || buys+sells<rule.minTransactions) continue;
+    if(window==='m5' && priceChange<=-25+1e-9) return {window,priceChange,buys,sells};
+    if(priceChange>-rule.minPriceDropPct+1e-9 || buys+sells<rule.minTransactions) continue;
     return {window,priceChange,buys,sells};
   }
   return null;
@@ -859,7 +944,11 @@ export function createSelloffAlertEmbed(token, pair, signal, clock = new Date())
     title: signal.window === 'h6' ? '🟥 Slow Bleed Detected' : '🟥 Large Selloff Detected',
     description: [
       '**' + symbol + '** · ' + chain,
-      'Price change (' + period + '): **' + signal.priceChange.toFixed(2) + '%**',
+      'Price change (' + (signal.elapsed!=null?'within ':'') + period + '): **' + signal.priceChange.toFixed(2) + '%**',
+      ...(signal.elapsed!=null?[
+        'Sampled over **'+(signal.elapsed/60).toFixed(1)+' min**: **'+formatPrice(signal.before)+'** → **'+formatPrice(signal.price)+'**',
+        'Trade counts: DEX Screener '+period+' window',
+      ]:[]),
       'Buys: **' + (signal.buys?.toLocaleString('en-US') ?? 'Unavailable') +
         '** · Sells: **' + (signal.sells?.toLocaleString('en-US') ?? 'Unavailable') + '**',
       'Sell-to-buy transaction ratio: **' + ratio + '**',
@@ -881,18 +970,19 @@ export async function updateLargeSelloffs(client, store, entries, { now, persist
   const timestamp = Math.floor(clock.getTime() / 1000);
   let alerts = 0, changed = false;
   for (const { token, pair } of entries) {
-    const signal = detectLargeSelloff(pair);
-    if (!signal) continue;
+    const signal=detectSampledSelloff(token,pair,clock);
+    if(recordSelloffSample(token,pair,timestamp))changed=true;
+    if(!signal)continue;
     const lastAlert = Number(token.s) || 0;
     if (lastAlert && clock.getTime() - lastAlert * 1000 < SELLOFF_ALERT_COOLDOWN_MS) continue;
-    if (alerts >= SELLOFF_MAX_ALERTS_PER_REFRESH) break;
+    if (alerts >= SELLOFF_MAX_ALERTS_PER_REFRESH) continue;
     try {
       await client.request('/channels/' + channelId + '/messages', {
         method: 'POST',
         body: { embeds: [createSelloffAlertEmbed(token, pair, signal, clock)],
           allowed_mentions: { parse: [] } },
       });
-      console.info('[tracker:selloff:published] token=',token.address,'pool=',pair.pairAddress,'window=',signal.window,'priceChange=',signal.priceChange,'buys=',signal.buys,'sells=',signal.sells);
+      console.info('[tracker:selloff:published] token=',token.address,'pool=',pair.pairAddress,'window=',signal.window,'priceChange=',signal.priceChange,'buys=',signal.buys,'sells=',signal.sells,'baselinePrice=',signal.before,'currentPrice=',signal.price,'elapsedSeconds=',signal.elapsed,'dexReportedChange=',pair.priceChange?.[signal.window]);
       token.s = timestamp; // Compact per-token cooldown; persists in private store.
       changed = true;
       alerts++;
@@ -986,6 +1076,8 @@ export async function saveRefreshState(client, store) {
             if (local.q) merged.q = local.q;
             else delete merged.q;
           }
+          if(Array.isArray(local.v))merged.v=local.v;
+          else delete merged.v;
           if (local.symbol) merged.symbol = local.symbol;
         }
         return merged;
@@ -1007,9 +1099,10 @@ export function buildAlertDiagnostics(token, pair, config, clock = new Date(), l
   const status = d[1] === 0 ? 'Market data OK' : d[1] === 1 ? 'No priced pool' :
     d[1] === 2 ? 'DEX API error' : 'No saved sample yet';
   const pool = poolKey(pair) || token.p || token.r?.[0] || 'Unknown';
-  const sell = detectLargeSelloff(pair);
+  const sell=detectSampledSelloff(token,pair,clock);
+  const sampled=sampledSelloffChanges(token,pair,clock).changes;
   const sellWindows = pair ? ['m5', 'h1', 'h6'].map((window, i) => {
-    const change = pair.priceChange?.[window], counts = pair.txns?.[window];
+    const change = sampled[window], counts = pair.txns?.[window];
     const pct = change == null || !Number.isFinite(Number(change)) ? 'n/a' :
       Number(change).toFixed(1) + '%';
     const buys = Number.isSafeInteger(Number(counts?.buys)) && counts?.buys != null ? counts.buys : '?';
@@ -1049,9 +1142,9 @@ export function buildAlertDiagnostics(token, pair, config, clock = new Date(), l
       pair ? 'Market data available' : 'No priced pool'),
     '**Selloff:** ' + (!config.selloffChannelId ? 'Disabled' : !pair ? 'Unavailable · market data missing' :
       sell ? (sell.window + ' conditions met' + (sellCooldown ? ' · cooldown active' : ' · eligible now')) :
-      'No 5m, 1h or 6h condition met') +
+      Object.keys(sampled).length ? 'No sampled decline meets a selloff rule' : 'Waiting for comparable same-pool price samples') +
       (token.s ? ' · last alert <t:' + Number(token.s) + ':R>' : ''),
-    ...(sellWindows ? ['Windows: ' + sellWindows] : []),
+    ...(sellWindows ? ['Sampled windows: ' + sellWindows] : []),
     '**Rug/Liquidity:** ' + (!config.rugChannelId ? 'Disabled' :
       drop === null ? 'No recent same-pool baseline; waiting for samples' :
       drop.toFixed(1) + '% USD liquidity drop from baseline' +

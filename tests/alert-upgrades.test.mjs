@@ -2,11 +2,13 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { selectBestPair, poolKey, fetchAllPairs } from '../src/dexscreener.js';
 import {
-  detectLargeSelloff, updateRugWatch, updateObservedHighs as coreUpdateObservedHighs, createEarlyLiquidityAlertEmbed,
+  detectLargeSelloff as detectThresholds, updateRugWatch, updateObservedHighs as coreUpdateObservedHighs, createEarlyLiquidityAlertEmbed,
   buildAlertDiagnostics, captureMarketDiagnostics, saveRefreshState, createStorageEmbed,
   parseConfig, publishDashboard, updateLargeSelloffs,
 } from '../src/tracker.js';
 import { executeTrackerCommand } from '../src/commands.js';
+
+const detectLargeSelloff=pair=>detectThresholds(pair,pair?.priceChange);
 
 
 const updateObservedHighs = coreUpdateObservedHighs;
@@ -68,11 +70,13 @@ test('slow bleed triggers on 6h decline with real trading pressure with revised 
 test('slow bleed posts in selected selloff channel using existing cooldown',async()=>{
  const f=fixture({rug:false,sell:true});
  let p=pair({m5:-3,h1:-13,h6:-50,buys:30,sells:120});
+ const ts=Math.floor(date(0).now().getTime()/1000);
+ f.item.v=[ts-60,'main-pool',.001,ts-60,.001,ts-1800,.001,ts-7200,.002];
  const result=await updateLargeSelloffs(f.client,f.store,entries(f,p),date(0));
  assert.equal(result.selloffAlerts,1);
  assert.equal(f.messages[0].path,'/channels/'+SELL+'/messages');
  assert.equal(f.messages[0].embed.title,'🟥 Slow Bleed Detected');
- assert.match(f.messages[0].embed.description,/Price change \(6 hours\): \*\*-50\.00%\*\*/);
+ assert.match(f.messages[0].embed.description,/Price change \(within 6 hours\): \*\*-50\.00%\*\*/);
  assert.equal((await updateLargeSelloffs(f.client,f.store,entries(f,p),date(20))).selloffAlerts,0);
 });
 
@@ -166,6 +170,8 @@ test('diagnostics show current eligibility, stored check health, pool and cooldo
  captureMarketDiagnostics(entries(f,pair()),clock);
  t.s=Math.floor(clock.getTime()/1000)-60;
  t.r=['main-pool',12000,0.001,Math.floor(clock.getTime()/1000)-120,0,0,0];
+ const ts=Math.floor(clock.getTime()/1000);
+ t.v=[ts-60,'main-pool',.001,ts-60,.001,ts-1800,.001,ts-7200,.002];
  const text=buildAlertDiagnostics(t,pair({h6:-50,m5:-1,h1:-3,buys:30,sells:110}),f.store.config,clock);
  assert.match(text,/Selloff.*h6 conditions met.*cooldown active/);
  assert.match(text,/Rug\/Liquidity.*USD liquidity drop/);

@@ -1,7 +1,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { createSelloffAlertEmbed, createStorageEmbed, detectLargeSelloff,
-  parseConfig, serializeConfig, updateLargeSelloffs, publishDashboard } from '../src/tracker.js';
+import { createSelloffAlertEmbed, createStorageEmbed, detectLargeSelloff as detectThresholds,
+  parseConfig, serializeConfig, updateLargeSelloffs, publishDashboard, createStoragePayload } from '../src/tracker.js';
+const detectLargeSelloff=pair=>detectThresholds(pair,pair?.priceChange);
+
 
 const SOL = 'So11111111111111111111111111111111111111112';
 const DATA = '423456789012345678', STORE_MESSAGE = '523456789012345678';
@@ -37,6 +39,9 @@ function fixture({enabled=true,fail=false,token={},channel=SELLOFF}={}) {
   return {store,client,messages,saves,token:t,setFail(v){fail=v}};
 }
 function entries(f,pair){return [{token:f.token,pair}];}
+async function seed(f,minute=-1,price=0.00004,pool='sample-pool'){
+  await updateLargeSelloffs(f.client,f.store,entries(f,{...market(),priceUsd:price,pairAddress:pool}),at(minute));
+}
 
 test('5-minute rapid selloff requires 15% fall, at least three trades and one sell',()=>{
   const signal=detectLargeSelloff(market({m5:-20,m5buys:7,m5sells:14}));
@@ -69,6 +74,7 @@ test('missing or invalid data and high sell counts without a price collapse do n
 
 test('selloff alerts are independent from the rug/ATH channel and honor cooldown',async()=>{
   const f=fixture();
+  await seed(f);
   const first=await updateLargeSelloffs(f.client,f.store,entries(f,market()),at(0));
   assert.deepEqual(first,{selloffAlerts:1,selloffEnabled:true});
   assert.equal(f.messages.length,1);
@@ -77,6 +83,7 @@ test('selloff alerts are independent from the rug/ATH channel and honor cooldown
   assert.deepEqual(f.messages[0].body.allowed_mentions.parse,[]);
   assert.equal(f.store.config.rugChannelId,RUG);
   assert.equal(f.store.config.athChannelId,ATH);
+  await seed(f,58);
   const silent=await updateLargeSelloffs(f.client,f.store,entries(f,market()),at(59));
   assert.equal(silent.selloffAlerts,0);
   assert.equal(f.messages.length,1);
@@ -88,6 +95,7 @@ test('selloff alerts are independent from the rug/ATH channel and honor cooldown
 
 test('failed alert keeps cooldown free for next-minute retry',async()=>{
   const f=fixture({fail:true});
+  await seed(f);
   const original=console.error;console.error=()=>{};
   try {
     const first=await updateLargeSelloffs(f.client,f.store,entries(f,market()),at(0));
@@ -111,6 +119,7 @@ test('disabled selloff alerts never post or alter saved samples',async()=>{
 
 test('can deliberately share rug channel, without changing liquidity alerts',async()=>{
   const f=fixture({channel:RUG});
+  await seed(f);
   const result=await updateLargeSelloffs(f.client,f.store,entries(f,market()),at(0));
   assert.equal(result.selloffAlerts,1);
   assert.equal(f.messages[0].path,'/channels/'+RUG+'/messages');
@@ -156,6 +165,7 @@ test('normal dashboard refresh reuses existing API response for selloff alerts',
     if(path==='/channels/'+DASH+'/messages' && options.method==='POST')return {id:'222222222222222222'};
     throw Error('Unexpected '+path);
   };
+  await seed(f);
   let lookups=0;
   const fetcher=async()=>{lookups++;return {ok:true,json:async()=>[market()]};};
   const result=await publishDashboard(f.client,f.store,{fetcher,now:at(0).now});
@@ -171,4 +181,34 @@ test('single whale sell triggers but extreme drops with zero or missing sells do
   assert.equal(detectLargeSelloff(market({m5:-27.82,m5buys:1,m5sells:0})),null);
   assert.equal(detectLargeSelloff({...market({m5:-25}),txns:null}),null);
   assert.equal(detectLargeSelloff({...market({m5:-27.82}),txns:{m5:{buys:1,sells:null}}}),null);
+});
+
+test('DREAD false 27.82% report ignored even with sells; actual sampled decline is used',async()=>{
+  const f=fixture();
+  await seed(f,0,0.00001487);
+  const fake={...market({m5:-27.82,m5buys:1,m5sells:0}),priceUsd:0.00001487};
+  assert.equal((await updateLargeSelloffs(f.client,f.store,entries(f,fake),at(1))).selloffAlerts,0);
+  assert.equal((await updateLargeSelloffs(f.client,f.store,entries(f,{...fake,txns:{m5:{buys:1,sells:5}}}),at(2))).selloffAlerts,0);
+  const real={...market({m5:0,m5buys:0,m5sells:1}),priceUsd:0.000010};
+  assert.equal((await updateLargeSelloffs(f.client,f.store,entries(f,real),at(3))).selloffAlerts,1);
+  assert.match(f.messages[0].body.embeds[0].description,/-32\.75%/);
+  assert.match(f.messages[0].body.embeds[0].description,/Sampled over/);
+});
+test('pool switch, missing sample, or long gap cannot fabricate a decline',async()=>{
+  const f=fixture();
+  await seed(f,0,0.00004);
+  const low={...market({m5:-50,m5buys:0,m5sells:8}),priceUsd:0.00001,pairAddress:'new-pool'};
+  assert.equal((await updateLargeSelloffs(f.client,f.store,entries(f,low),at(1))).selloffAlerts,0);
+  assert.equal((await updateLargeSelloffs(f.client,f.store,entries(f,null),at(2))).selloffAlerts,0);
+  assert.equal((await updateLargeSelloffs(f.client,f.store,entries(f,{...low,priceUsd:0.000001}),at(3))).selloffAlerts,0);
+  assert.equal((await updateLargeSelloffs(f.client,f.store,entries(f,{...low,priceUsd:0.0000001}),at(10))).selloffAlerts,0);
+});
+test('sampled anchors round-trip in the same private message at full token capacity',()=>{
+  const chars='123456789ABCDEFGHJKLMNPQRSTUVWXYZ';
+  const tokens=Array.from({length:25},(_,i)=>({chain:'solana',address:SOL.slice(0,-1)+chars[i],
+    symbol:'T'+i,p:'pool-'+i,v:[1795824000,'pool-'+i,.001+i*.00001,1795823940,.002,1795820400,.003,1795802400,.004]}));
+  const config={version:1,dashboardChannelId:DASH,selloffChannelId:SELLOFF,tokens};
+  const body=createStoragePayload(config);
+  assert.ok(body.content.length<=2000);
+  assert.deepEqual(parseConfig(body),config);
 });

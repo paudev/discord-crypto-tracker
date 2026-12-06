@@ -216,7 +216,7 @@ export async function executeTrackerCommand({ interaction, client, applicationId
     await saveStore(client, store);
     return '✅ Large Selloff alerts enabled in <#' + channelId +
       '>. Rapid: ≥15% in 5m, ≥3 trades; sustained: ≥25% in 1h, ≥5 trades; slow bleed: ≥40% in 6h, ≥10 trades. At least one sell; no ratio requirement. Extreme ≥25% 5m drop requires at least one sell, but no minimum total trades. ' +
-      '60-minute per-token cooldown. Rug Watch and ATH alert channels are unchanged.';
+      'Measured from saved same-pool prices, not API percentage fields. 60-minute per-token cooldown. Rug Watch and ATH alert channels are unchanged.';
   }
   if (command.name === 'selloff-off') {
     store.config.selloffChannelId = null;
@@ -233,7 +233,7 @@ export async function executeTrackerCommand({ interaction, client, applicationId
       '\nSlow Bleed: ≥40% in 6h, ≥10 trades' +
       '\nAt least one sell; extreme ≥25% 5m drop needs at least one sell, but no minimum total trades.' +
       '\nCooldown: 60 minutes per token · Previously alerted tokens: ' + last +
-      '\nChecks once per minute with the dashboard. Buy/sell counts are transactions, not dollar volume.' +
+      '\nChecks sampled same-pool prices once per minute; waits for a valid baseline. Buy/sell counts are transactions, not dollar volume.' +
       '\nThis warns about selling pressure, not proven rug pulls.';
   }
   if (command.name === 'selloff-preview') {
@@ -259,7 +259,7 @@ export async function executeTrackerCommand({ interaction, client, applicationId
       priceChange: { ...pair.priceChange, m5: -25 },
       txns: { ...pair.txns, m5: { buys: 12, sells: 48 } },
     };
-    const signal = { window: 'm5', priceChange: -25, buys: 12, sells: 48 };
+    const signal = { window: 'm5', priceChange: -25, buys: 12, sells: 48, elapsed:300, before:Number(pair.priceUsd)/0.75, price:Number(pair.priceUsd) };
     const embed = createSelloffAlertEmbed(matches[0], simulated, signal, new Date());
     const notice = '⚠️ Preview only — simulated selloff activity; no live selloff detected.';
     try {

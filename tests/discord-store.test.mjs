@@ -655,7 +655,7 @@ test('selloff preview uses the exact real warning embed and does not change cool
   assert.equal(posted.content,result.content);
   assert.doesNotMatch(JSON.stringify(posted.embeds),/Preview only|Simulation only|TEST/);
   assert.deepEqual(posted.allowed_mentions.parse,[]);
-  assert.match(posted.embeds[0].description,/Price change \(5 minutes\): \*\*-25\.00%\*\*/);
+  assert.match(posted.embeds[0].description,/Price change \(within 5 minutes\): \*\*-25\.00%\*\*/);
   assert.equal(JSON.stringify((await loadStore(client,GUILD)).config),before);
   const privateResult=await executeTrackerCommand({
     interaction:interaction('selloff-preview',[opt('target',PRIVATE)]),

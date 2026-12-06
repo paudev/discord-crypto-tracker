@@ -140,7 +140,8 @@ test('DEX market cap without a positive price or pool identifier cannot create a
 test('rug and selloff detectors use the currently most liquid pool when their conditions are met',async()=>{
  const at=Math.floor(Date.UTC(2026,11,2,6,36)/1000);
  const token={chain:'solana',address:ADDRESS,p:'canonical-pool',symbol:'STOW',
-   h:170070,a:170070,r:['canonical-pool',12000,.00017,at,0]};
+   h:170070,a:170070,r:['canonical-pool',12000,.00017,at,0],
+   v:[at,'canonical-pool',.00017,at,.00017,at,.00017,at,.00017]};
  const fx=f({token});
  const alternative=market({pool:'other',liq:1200,price:.000243,mc:242870});
  const actual=market({pool:'canonical-pool',liq:2000,price:.00005,mc:50000,m5:-30,buys:10,sells:35});
@@ -333,17 +334,18 @@ test('pool migration: selloff follows new highest-liquidity pool immediately and
  const sell=await updateLargeSelloffs(fx.client,fx.store,first,clock(37));
  assert.equal(rug.rugAlerts,1,'old pool is compared to its own baseline before switching');
  assert.equal(rug.earlyLiquidityAlerts,0);
- assert.equal(sell.selloffAlerts,1,'new main-pool selling pressure triggers selloff');
+ assert.equal(sell.selloffAlerts,0,'new pool must establish its own price baseline');
  assert.equal(tracked.r[0],'new-pool');
  assert.equal(tracked.r[1],30000);
  assert.equal(tracked.r[3],Math.floor(Date.UTC(2026,11,2,6,37,0)/1000));
- assert.deepEqual(fx.messages.map(x=>x.path),['/channels/'+RUG+'/messages','/channels/'+SELL+'/messages']);
+ assert.deepEqual(fx.messages.map(x=>x.path),['/channels/'+RUG+'/messages']);
  const drainingNew=market({pool:'new-pool',liq:1200,price:.00006,mc:60000,
    m5:-28,buys:5,sells:25});
  const oldNow=market({pool:'old-pool',liq:700,price:.00003,mc:30000});
  const second=await fetchAllPairs([tracked],fetcherFor([oldNow,drainingNew]));
  assert.equal(second[0].pair.pairAddress,'new-pool');
  const detected=await updateRugWatch(fx.client,fx.store,second,clock(38));
+ assert.equal((await updateLargeSelloffs(fx.client,fx.store,second,clock(38))).selloffAlerts,1,'actual sampled decline triggers on new pool');
  assert.equal(detected.rugAlerts,0,'one-hour per-token cooldown suppresses repeat');
  assert.equal(calls,2,'one DEX request per minute across rug/selloff/ATH selection');
  assert.deepEqual(fx.messages.map(x=>x.path),
