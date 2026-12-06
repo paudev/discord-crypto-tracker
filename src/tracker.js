@@ -838,10 +838,11 @@ export function detectLargeSelloff(pair) {
     const priceChange=Number(change), buys=buysRaw==null?NaN:Number(buysRaw),
       sells=sellsRaw==null?NaN:Number(sellsRaw);
     const valid=Number.isSafeInteger(buys)&&Number.isSafeInteger(sells)&&buys>=0&&sells>=0;
-    // A single large trade can crash the market; extreme 5m drops need no count gate.
-    if(window==='m5' && priceChange<=-25)
-      return {window,priceChange,buys:valid?buys:null,sells:valid?sells:null};
-    if(!valid || priceChange>-rule.minPriceDropPct || buys+sells<rule.minTransactions || sells===0) continue;
+    // A selloff requires reported selling activity. Extreme drops bypass the
+    // minimum trade count only, never the requirement for valid sell counts.
+    if(!valid || sells===0) continue;
+    if(window==='m5' && priceChange<=-25) return {window,priceChange,buys,sells};
+    if(priceChange>-rule.minPriceDropPct || buys+sells<rule.minTransactions) continue;
     return {window,priceChange,buys,sells};
   }
   return null;

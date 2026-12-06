@@ -215,7 +215,7 @@ export async function executeTrackerCommand({ interaction, client, applicationId
     store.config.selloffChannelId = channelId;
     await saveStore(client, store);
     return '✅ Large Selloff alerts enabled in <#' + channelId +
-      '>. Rapid: ≥15% in 5m, ≥3 trades; sustained: ≥25% in 1h, ≥5 trades; slow bleed: ≥40% in 6h, ≥10 trades. At least one sell; no ratio requirement. Extreme ≥25% 5m drop bypasses trade counts. ' +
+      '>. Rapid: ≥15% in 5m, ≥3 trades; sustained: ≥25% in 1h, ≥5 trades; slow bleed: ≥40% in 6h, ≥10 trades. At least one sell; no ratio requirement. Extreme ≥25% 5m drop requires at least one sell, but no minimum total trades. ' +
       '60-minute per-token cooldown. Rug Watch and ATH alert channels are unchanged.';
   }
   if (command.name === 'selloff-off') {
@@ -231,7 +231,7 @@ export async function executeTrackerCommand({ interaction, client, applicationId
       '\nRapid: ≥15% in 5m, ≥3 trades' +
       '\nSustained: ≥25% in 1h, ≥5 trades' +
       '\nSlow Bleed: ≥40% in 6h, ≥10 trades' +
-      '\nAt least one sell; extreme ≥25% 5m drop bypasses trade counts.' +
+      '\nAt least one sell; extreme ≥25% 5m drop needs at least one sell, but no minimum total trades.' +
       '\nCooldown: 60 minutes per token · Previously alerted tokens: ' + last +
       '\nChecks once per minute with the dashboard. Buy/sell counts are transactions, not dollar volume.' +
       '\nThis warns about selling pressure, not proven rug pulls.';

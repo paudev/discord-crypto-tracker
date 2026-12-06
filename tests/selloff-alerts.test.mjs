@@ -165,10 +165,10 @@ test('normal dashboard refresh reuses existing API response for selloff alerts',
   assert.equal(f.messages.length,1);
 });
 
-test('single whale sell and extreme drop with missing counts trigger',()=>{
+test('single whale sell triggers but extreme drops with zero or missing sells do not',()=>{
   assert.equal(detectLargeSelloff(market({m5:-25,m5buys:0,m5sells:1})).window,'m5');
   assert.equal(detectLargeSelloff(market({m5:-15,m5buys:2,m5sells:1})).window,'m5');
-  const signal=detectLargeSelloff({...market({m5:-25}),txns:null});
-  assert.equal(signal.buys,null);
-  assert.match(createSelloffAlertEmbed({chain:'solana',address:SOL},market(),signal).description,/Unavailable/);
+  assert.equal(detectLargeSelloff(market({m5:-27.82,m5buys:1,m5sells:0})),null);
+  assert.equal(detectLargeSelloff({...market({m5:-25}),txns:null}),null);
+  assert.equal(detectLargeSelloff({...market({m5:-27.82}),txns:{m5:{buys:1,sells:null}}}),null);
 });
