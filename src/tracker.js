@@ -257,7 +257,7 @@ function encodeMarketSamples(tokens) {
   const buf=Buffer.alloc(tokens.length*MARKET_SAMPLE_BYTES);
   for(let i=0;i<tokens.length;i++){
     const token=tokens[i],v=token.v,w=token.w,o=i*MARKET_SAMPLE_BYTES;
-    if(Array.isArray(v)&&v[1]===token.p&&Number(v[0])>0&&Number(v[2])>0){
+    if(Array.isArray(v)&&v[1]===token.p&&Number.isSafeInteger(Number(v[0]))&&Number(v[0])>0&&Number(v[0])<=0xffffffff&&Number(v[2])>0){
       buf.writeUInt32LE(Number(v[0]),o);
       buf.writeFloatLE(Number(v[2]),o+4);
       for(let j=0;j<6;j++){
@@ -267,7 +267,7 @@ function encodeMarketSamples(tokens) {
         buf.writeFloatLE(valid?price:0,o+10+j*6);
       }
     }
-    if(Array.isArray(w)&&token.r?.[0]&&Number(w[0])>0&&Number(w[1])>=0&&Number(w[2])>0){
+    if(Array.isArray(w)&&token.r?.[0]&&Number.isSafeInteger(Number(w[0]))&&Number(w[0])>0&&Number(w[0])<=0xffffffff&&Number(w[1])>=0&&Number(w[2])>0){
       buf.writeUInt32LE(Number(w[0]),o+44);
       buf.writeFloatLE(Number(w[1]),o+48);
       buf.writeFloatLE(Number(w[2]),o+52);
@@ -965,7 +965,7 @@ function priceCandidates(v,i,ts) {
     .filter(([at,p])=>at>0&&ts>=at&&ts-at<=duration&&Number.isFinite(p)&&p>0);
 }
 function highestSample(rows) {
-  return rows.reduce((best,row)=>!best||row[1]>best[1]||(row[1]===best[1]&&row[0]>best[0])?row:best,null);
+  return rows.reduce((best,row)=>!best||row[1]>best[1]||(row[1]===best[1]&&row[0]<best[0])?row:best,null);
 }
 
 export function sampledSelloffChanges(token,pair,clock=new Date()) {
